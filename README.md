@@ -46,32 +46,55 @@ CDNRoute DNS 是运行在 PS5 本机的 DNS 代理。PS5 和应用访问域名�
 
 ## 安装所需工具
 
-使用处于同一局域网的电脑和能向 TCP 9021 发送 ELF 的工具。例如 Windows PowerShell，或 PS5 Payload SDK 提供的 `prospero-deploy`。SHA-256 工具用于核对下载，浏览器用于按需打开管理页。[SDK v0.50](https://github.com/ps5-payload-dev/sdk/releases/tag/v0.50) · [elfldr 上游发送示例](https://github.com/ps5-payload-dev/elfldr#usage-examples)
+准备一台与 PS5 处于同一局域网的设备，以及能向 TCP 9021 发送 ELF 的工具。
 
-## 安装与升级
+## 适合这些使用场景
 
-1. 下载 `cdnroute-dns.zip`、`SHA256SUMS`。解压前可用 `sha256sum -c SHA256SUMS --ignore-missing` 校验已下载的文件。Windows 可用 `Get-FileHash .\cdnroute-dns.zip -Algorithm SHA256` 核对。
-2. 如果主机正运行旧 nanoDNS、上一版独立优化器或旧版改版，先停止对应程序或移除自动加载项后重启。避免同时启动两个监听 53 端口的 DNS 服务。
-3. 确认 PS5 的 elfldr 已在 TCP 9021 运行，将 `cdnroute-dns.elf` 发给 PS5。使用 SDK 的例子如下。将 `PS5_IP` 设为主机的局域网地址。
+- PS5 上下载 Steam 游戏或 GitHub 文件时速度不稳定，希望按实际下载表现优选 CDN 节点。
+- 已经在用 nanoDNS，希望继续使用本机 DNS，并把 CDN 优选集成进同一个 ELF。
+- 想为局域网服务指定域名地址、按规则屏蔽或放行域名，或者查看 DNS 日志排查解析问题。
 
-   ~~~sh
-   "$PS5_PAYLOAD_SDK/bin/prospero-deploy" -h "$PS5_IP" -p 9021 cdnroute-dns.elf
-   ~~~
+安装后，你将获得 PS5 本机 DNS 转发、自定义域名规则、Steam 与 GitHub 自动优选，以及可按需使用的 Web 管理页。DNS 和优选都由 PS5 运行。
 
-   Windows PowerShell 也可以从解压目录直接发送 ELF。将示例 IP 替换为 PS5 地址。
+## 安装与卸载
 
-   ~~~powershell
-   $ps5Ip = "192.168.1.120"
-   $elf = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath ".\cdnroute-dns.elf").Path)
-   $client = [Net.Sockets.TcpClient]::new($ps5Ip, 9021)
-   try { $client.GetStream().Write($elf, 0, $elf.Length) }
-   finally { $client.Dispose() }
-   ~~~
+（推荐用 `SHA256SUMS` 核对安装包的 SHA-256。）
 
-4. PS5 已使用本机环回 DNS 时，可沿用原设置。首次使用时，确认 PS5 的 DNS 指向 CDNRoute DNS 的监听地址，默认 IPv4 为 `127.0.0.1`。程序启动后会自动创建配置并开始优选。
-5. 需要管理时，从 PS5 读取 `/data/cdnroute-dns/optimizer/access-token.txt`，用同一可信局域网内的浏览器访问 `http://PS5_IP:8765`，输入令牌。令牌每次加载 ELF 时刷新。此步骤可跳过，自动优选会继续运行。
+### 原来已在使用 nanoDNS
 
-Web 管理服务使用 HTTP。将 8765 留在可信局域网内。如果要保留原版的自定义规则，可在首次启动前创建 `/data/cdnroute-dns/`，把旧版的 `nanodns.ini` 复制到该目录并命名为 `dns.ini`。来自旧目录的日志路径会使用新版默认日志设置。
+#### 安装 CDNRoute DNS
+
+1. **下载并解压 `cdnroute-dns.zip`。**
+2. **停止原版 nanoDNS，确认 53 端口空闲。** 如果它随主机启动，先关闭对应的自动加载项，再重启 PS5。
+3. **确认 PS5 上的 elfldr 已运行，将 `cdnroute-dns.elf` 发送到 PS5 的 TCP 9021 端口。**
+4. **确认 PS5 的 DNS 指向 CDNRoute DNS 的监听地址，默认是 `127.0.0.1`。** 已使用该地址时可沿用现有设置。
+
+#### 卸载并切回 nanoDNS
+
+1. **关闭 CDNRoute DNS 的自动加载项（如果有），重启 PS5。**
+2. **重新加载原版 nanoDNS，并确认 PS5 的 DNS 指向原版 nanoDNS 的监听地址。** 如果两者都使用默认的 `127.0.0.1`，可沿用现有设置。[原版 nanoDNS 下载](https://github.com/drakmor/nanoDNS/releases)
+3. **删除 `/data/cdnroute-dns/` 和保存在 PS5 上的 `cdnroute-dns.elf`（如果有）。** 如需保留 CDNRoute DNS 的配置或日志，请先备份。原版 nanoDNS 的配置仍在 `/data/nanodns/`。
+
+如希望停止使用本机 DNS，见[完全卸载并恢复普通 DNS](#完全卸载并恢复普通-dns)。
+
+### 原来没有安装 nanoDNS
+
+#### 安装 CDNRoute DNS
+
+1. **记录 PS5 当前的 DNS 设置，下载并解压 `cdnroute-dns.zip`。**
+2. **确认 PS5 上的 elfldr 已运行，将 `cdnroute-dns.elf` 发送到 PS5 的 TCP 9021 端口。**
+3. **将 PS5 的 DNS 指向 CDNRoute DNS 的监听地址，默认是 `127.0.0.1`。**
+
+#### 卸载 CDNRoute DNS
+
+- **要恢复安装前的 DNS 设置**，按[完全卸载并恢复普通 DNS](#完全卸载并恢复普通-dns)操作。
+- **要改用原版 nanoDNS**，按[卸载并切回 nanoDNS](#卸载并切回-nanodns)操作。在第二步下载并加载原版 nanoDNS。
+
+### 完全卸载并恢复普通 DNS
+
+1. **将 PS5 的 DNS 恢复为原先使用的自动 DNS 或手动上游 DNS。** 如果原先使用 `127.0.0.1` 等本机地址，改为自动 DNS 或填入可用的上游地址。
+2. **关闭 CDNRoute DNS 的自动加载项（如果有），然后重启 PS5，停止正在运行的 payload。** 如果也打算停用原版 nanoDNS，一并关闭它的自动加载项。
+3. **删除 `/data/cdnroute-dns/` 和保存在 PS5 上的 `cdnroute-dns.elf`（如果有）。** 如需保留 CDNRoute DNS 的配置或日志，请先备份。
 
 ## 推荐 ELF
 

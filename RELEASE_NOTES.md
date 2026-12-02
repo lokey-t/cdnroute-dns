@@ -17,9 +17,9 @@ CDNRoute DNS 的首次发行。它是运行在 PS5 本机的 DNS 代理，单个
 | `cdnroute-dns.zip` | 同一个 ELF、中文说明、测试报告和许可证 |
 | `SHA256SUMS` | 核对 ELF 和 ZIP 的 SHA-256 |
 
-已有 DNS 服务使用 53 端口时，先停止该服务。CDNRoute DNS 默认将配置和日志保存在 `/data/cdnroute-dns/`。需要管理时，在可信局域网浏览器打开 `http://PS5_IP:8765`，从 `/data/cdnroute-dns/optimizer/access-token.txt` 读取令牌。
+已有 DNS 服务使用 53 端口时，先停止该服务。
 
-[中文安装说明](https://github.com/lokey-t/cdnroute-dns/blob/cdnroute-v1.1/README.md) · [必需的上游 elfldr](https://github.com/ps5-payload-dev/elfldr/releases/tag/v0.28)
+[中文安装与卸载说明](https://github.com/lokey-t/cdnroute-dns/blob/main/README.md#安装与卸载) · [必需的上游 elfldr](https://github.com/ps5-payload-dev/elfldr/releases/tag/v0.28)
 
 ## 兼容性和许可证
 
