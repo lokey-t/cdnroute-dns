@@ -2,7 +2,7 @@
 
 CDNRoute DNS 是运行在 PS5 本机的 DNS 代理。PS5 和应用访问域名前，会先向 DNS 查询连接地址。将 DNS 指向本软件后，可以统一选择解析服务器、为指定域名设定地址、按规则拦截域名，并对 Steam 和 GitHub 下载使用实测优选的 CDN 节点。
 
-[下载 v1.1.1](https://github.com/lokey-t/cdnroute-dns/releases/tag/cdnroute-v1.1.1) · [全部版本](https://github.com/lokey-t/cdnroute-dns/releases) · [测试报告](TEST_REPORT.md)
+[下载 v1.1](https://github.com/lokey-t/cdnroute-dns/releases/tag/cdnroute-v1.1) · [全部版本](https://github.com/lokey-t/cdnroute-dns/releases) · [测试报告](TEST_REPORT.md)
 
 ## 软件功能与用途
 
@@ -31,8 +31,8 @@ CDNRoute DNS 是运行在 PS5 本机的 DNS 代理。PS5 和应用访问域名�
 
 | 项目 | 版本或验证范围 |
 | --- | --- |
-| CDNRoute DNS | v1.1.1，发布资产为 PS5 x86-64 ELF |
-| PS5 固件 | 用户报告 v1.1 在 PS5 Slim 13.6 上运行正常。v1.1.1 保持同一 DNS 和测速实现，尚未单独实机复测 |
+| CDNRoute DNS | v1.1，发布资产为 PS5 x86-64 ELF |
+| PS5 固件 | 用户报告 v1.1 在 PS5 Slim 13.6 上运行正常。其他机型或固件待验证 |
 | ELF 加载器 | 按 ps5-payload-dev elfldr 的 TCP 9021 协议部署，上游参考版本 v0.28。实机使用的加载器版本暂未记录 |
 | PS5 Payload SDK | v0.50，已成功交叉编译 |
 | Playden for PS5 | v0.12.0 为源码核对基线。实际下载提速待实机验证 |
