@@ -16,9 +16,13 @@ LDLIBS := -lSceNet
 
 all: $(ELF)
 
-$(ELF): main.c
-	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+$(ELF): main.c include/nanodns_steam.h include/cdn_policy.h
+	$(CC) $(CFLAGS) -o $@ $< $(LDLIBS)
 	$(ELF_STRIP) --strip-all $@
+
+.PHONY: optimizer
+optimizer:
+	$(MAKE) -f optimizer.mk
 
 clean:
 	rm -f $(ELF)

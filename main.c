@@ -26,6 +26,7 @@
 #elif defined(PLATFORM_PS5)
 #include <ps5/kernel.h>
 #include <ps5/klog.h>
+#include "include/nanodns_steam.h"
 #define PAYLOAD_EXEC_NAME "nanodns.elf"
 #else
 #error "Define PLATFORM_PS4 or PLATFORM_PS5"
@@ -1238,13 +1239,13 @@ build_nodata_response(const uint8_t *request, size_t request_len,
 }
 
 static int
-build_override_response(const uint8_t *request, const dns_question_t *question,
-                        const struct in_addr *addr, uint8_t *response,
-                        size_t response_cap, size_t *response_len) {
+build_address_response(const uint8_t *request, const dns_question_t *question,
+                       const void *addr, uint16_t type, uint16_t bytes, uint32_t ttl,
+                       uint8_t *response, size_t response_cap, size_t *response_len) {
   size_t question_len = question->question_end - 12;
   size_t offset;
 
-  if(response_cap < question->question_end + 16) {
+  if(response_cap < question->question_end + 12 + bytes) {
     return -1;
   }
 
@@ -1259,16 +1260,16 @@ build_override_response(const uint8_t *request, const dns_question_t *question,
   offset = 12 + question_len;
   write_u16(&response[offset], 0xc00c);
   offset += 2;
-  write_u16(&response[offset], 1);
+  write_u16(&response[offset], type);
   offset += 2;
   write_u16(&response[offset], 1);
   offset += 2;
-  write_u32(&response[offset], OVERRIDE_TTL);
+  write_u32(&response[offset], ttl);
   offset += 4;
-  write_u16(&response[offset], 4);
+  write_u16(&response[offset], bytes);
   offset += 2;
-  memcpy(&response[offset], &addr->s_addr, 4);
-  offset += 4;
+  memcpy(&response[offset], addr, bytes);
+  offset += bytes;
 
   *response_len = offset;
   return 0;
@@ -1756,6 +1757,21 @@ handle_dns_request(const app_config_t *cfg, int server_fd, int *upstream_fds,
                  question.qname);
     } else {
       rule = find_matching_rule(cfg, question.qname);
+#if defined(PLATFORM_PS5)
+      if(rule == NULL && (question.flags & 0xf800) == 0 &&
+         steam_wire_question(request, question.question_end)) {
+        unsigned char ip[16];
+        unsigned ttl;
+        if(steam_rule_lookup(question.qname, question.qtype, ip, &ttl) &&
+           build_address_response(request, &question, ip, question.qtype,
+                                  question.qtype == 1 ? 4 : 16, ttl, response,
+                                  sizeof(response), &response_len) == 0) {
+          send_dns_response_to_client(server_fd, response, response_len, client_addr,
+                                      client_len, "steam-cdn", "sendto(client, steam-cdn)");
+          return;
+        }
+      }
+#endif
     }
 
     if(rule != NULL) {
@@ -1766,9 +1782,9 @@ handle_dns_request(const app_config_t *cfg, int server_fd, int *upstream_fds,
                  rule->text, question.qname);
 
       if(question.qtype == 1 || question.qtype == 255) {
-        build_rc = build_override_response(request, &question, &rule->addr,
-                                           response, sizeof(response),
-                                           &response_len);
+        build_rc = build_address_response(request, &question, &rule->addr.s_addr,
+                                          1, 4, OVERRIDE_TTL, response,
+                                          sizeof(response), &response_len);
         response_via = "override";
       } else {
         build_rc = build_nodata_response(request, request_len, &question,

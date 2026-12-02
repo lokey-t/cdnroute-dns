@@ -1,0 +1,145 @@
+from contextlib import ExitStack
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+APP = Path(sys.argv[1]).resolve()
+UNIT = Path(sys.argv[2]).resolve()
+
+class Sample(BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.headers["Host"].startswith("localhost:")
+        assert self.path == "/depot/228983/chunk/664e2e318c697aa4f47e4bf517c0b9d682fb43d8"
+        assert self.headers["Range"] == "bytes=0-32767"
+        body = bytes.fromhex("DBBC08C63F0ABC0A17551D9A20D5F0C4") + b"z" * (32768 - 16)
+        self.send_response(206)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Range", "bytes 0-32767/1048832")
+        self.send_header("Content-Type", "application/x-steam-chunk")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+def tls_test(folder):
+    cert, key = folder / "cert.pem", folder / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-keyout", key, "-out", cert, "-subj", "/CN=localhost",
+                    "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    names = []
+    context.set_servername_callback(lambda sock, name, ctx: names.append(name))
+    class ConcurrentTLS(ThreadingHTTPServer):
+        request_queue_size = 32
+
+        def process_request_thread(self, request, address):
+            try:
+                request = context.wrap_socket(request, server_side=True)
+            except (ssl.SSLError, ConnectionError):
+                request.close()
+                return
+            super().process_request_thread(request, address)
+
+        def handle_error(self, request, address):
+            if not isinstance(sys.exc_info()[1], ConnectionError):
+                super().handle_error(request, address)
+
+    with ConcurrentTLS(("127.0.0.1", 0), Sample) as server, socket.socket() as stalled:
+        stalled.bind(("127.0.0.1", 0))
+        stalled.listen(16)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            subprocess.run([UNIT, str(server.server_port), str(stalled.getsockname()[1])],
+                           env={**os.environ, "OPT_TEST_CA": str(cert)}, check=True, timeout=20)
+            assert names.count("localhost") == 8 and names.count("wrong.example") == 8
+        finally:
+            server.shutdown()
+            worker.join()
+
+def management_test(folder):
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+    config = {"web_bind": "127.0.0.1", "web_port": port, "upstream_dns": ["127.0.0.253"],
+              "automatic": False, "notifications": False, "cell_ids": [0],
+              "sample_bytes": 32768, "budget_bytes": 131072}
+    (folder / "config.json").write_text(json.dumps(config))
+    process = subprocess.Popen([APP, folder])
+
+    def request(method, path, token=None, data=None, headers=None):
+        h = dict(headers or {})
+        if token:
+            h["Authorization"] = f"Bearer {token}"
+        if data is not None:
+            h["Content-Type"] = "application/json"
+            data = json.dumps(data)
+        with ExitStack() as stack:
+            conn = HTTPConnection("127.0.0.1", port, timeout=3)
+            stack.callback(conn.close)
+            conn.request(method, path, body=data, headers=h)
+            response = conn.getresponse()
+            return response.status, response.read()
+
+    try:
+        for _ in range(80):
+            try:
+                if request("GET", "/")[0] == 200:
+                    break
+            except OSError:
+                pass
+            time.sleep(.05)
+        else:
+            raise AssertionError("Web service did not start")
+        token = (folder / "access-token.txt").read_text()
+        assert len(token) == 64
+        assert request("GET", "/app.js")[0] == 200
+        assert request("GET", "/app.css")[0] == 200
+        assert request("GET", "/api/status")[0] == 403
+        assert request("POST", "/api/config", "f" * 64, {"automatic": True})[0] == 403
+        assert request("POST", "/api/config", token, {}, {"Origin": "http://example.org"})[0] == 403
+        assert request("POST", "/api/config", token, {"interval_s": -1})[0] == 400
+        assert request("POST", "/api/config", token, {"interval_s": 600})[0] == 200
+        assert json.loads(request("GET", "/api/status", token)[1])["interval_s"] == 600
+        assert request("POST", "/api/select", token, {"host": "unverified.test", "ip": "1.1.1.1"})[0] == 400
+        assert request("POST", "/api/start", token, {})[0] == 200
+        for _ in range(80):
+            if json.loads(request("GET", "/api/history", token)[1]):
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError("Scan with failed DNS did not complete")
+        state = json.loads(request("GET", "/api/status", token)[1])
+        assert state["nodes"] == [] and state["active"] == []
+        assert request("POST", "/api/stop", token, {})[0] == 200
+        assert json.loads(request("GET", "/api/status", token)[1])["paused"]
+        assert request("POST", "/api/restore", token, {})[0] == 200
+        assert (folder / "active.rules").read_text() == ""
+        assert json.loads(request("GET", "/api/history", token)[1])
+        assert b"Management action" in request("GET", "/api/log", token)[1]
+        duplicate = subprocess.run([APP, folder], capture_output=True, timeout=4)
+        assert duplicate.returncode == 2
+        assert request("POST", "/api/shutdown", token, {})[0] == 200
+        assert process.wait(timeout=8) == 0
+        assert (folder / "active.rules").read_text() == ""
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=8)
+
+with tempfile.TemporaryDirectory() as temporary:
+    folder = Path(temporary)
+    tls_test(folder)
+    management_test(folder)
+print("Web, token, backup/restore, DNS failure, and singleton integration passed.")

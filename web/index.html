@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steam CDN Optimizer</title>
+<link rel="stylesheet" href="/app.css">
+<script defer src="/app.js"></script>
+<header>
+  <div><h1>Steam CDN Optimizer</h1><p>PS5 · SteamPipe</p></div>
+  <span id="phase" role="status">等待连接</span>
+</header>
+<main>
+  <form id="auth">
+    <label for="token">管理令牌</label>
+    <input id="token" type="password" autocomplete="off" required minlength="64" maxlength="64">
+    <button>连接</button>
+  </form>
+  <p id="message" role="status"></p>
+  <section id="dashboard" hidden>
+    <div class="controls">
+      <button data-action="start" class="primary">开始测速</button>
+      <button data-action="stop">暂停测速</button>
+      <button data-action="restore" class="caution">恢复原 DNS</button>
+      <button data-action="shutdown">安全退出</button>
+    </div>
+    <form id="settings">
+      <label><input id="automatic" type="checkbox"> 自动复测</label>
+      <label><input id="overlay" type="checkbox"> 发布 DNS 优选</label>
+      <label>间隔（分钟） <input id="interval" type="number" min="1" max="1440" required></label>
+      <button>保存</button>
+    </form>
+    <h2>已选节点</h2><div id="active" class="cards"></div>
+    <h2>测速排行榜</h2>
+    <div class="scroll"><table><thead><tr><th>域名</th><th>IP</th><th>地区</th><th>MB/s</th>
+      <th>TCP ms</th><th>TLS ms</th><th>TTFB ms</th><th>HTTP ms</th><th>成功率</th><th>评分</th><th>操作</th>
+    </tr></thead><tbody id="nodes"></tbody></table></div>
+    <div class="panels">
+      <section><h2>测速历史</h2><ol id="history"></ol></section>
+      <section><h2>运行日志</h2><pre id="log"></pre></section>
+    </div>
+  </section>
+</main>

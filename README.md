@@ -121,3 +121,16 @@ for trying the configured upstream servers for a single query.
 Entries in `[exceptions]` are also shell-style masks, one per line. If a query
 matches an exception, it is forwarded to upstream DNS and bypasses all local
 override rules.
+
+
+## PS5 Steam CDN Optimizer branch
+
+This branch adds a native optimizer payload and a live Steam-only rule source to the PS5 nanoDNS build. Existing overrides and exceptions take precedence. The nanoDNS listener, upstream configuration and PS4 build use their usual entry points.
+
+Run host tests with `make -f optimizer.mk host-test`. With the SDK installed, run `python3 scripts/build_network.py --sdk "$PS5_PAYLOAD_SDK"`, `make optimizer` and `make`. Copy the resulting `nanodns.elf` to `dist/` and run `python3 scripts/package.py`.
+
+Install the bundled CA file at `/data/steam-cdn-optimizer/cacert.pem`. Load this branch's nanoDNS and `steam-cdn-optimizer.elf` via elfldr on port 9021. Open `http://PS5_IP:8765` and enter the token from `/data/steam-cdn-optimizer/access-token.txt`. DNS optimization applies to verified Steam content hostnames resolved through nanoDNS. The Restore action clears the optimizer overlay and sends those lookups back through the existing nanoDNS rules and upstream servers.
+
+- [中文安装、配置与恢复指南](README_CN.md)
+- [Test results](TEST_REPORT.md)
+- [Third-party notices](THIRD_PARTY_NOTICES.md)
