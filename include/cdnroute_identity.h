@@ -3,7 +3,7 @@
 
 #define CDNROUTE_ID "cdnroute-dns"
 #define CDNROUTE_NAME "CDNRoute DNS"
-#define CDNROUTE_VERSION "1.1"
+#define CDNROUTE_VERSION "1.1.1"
 #define CDNROUTE_DATA_DIR "/data/" CDNROUTE_ID
 #define CDNROUTE_OPTIMIZER_DIR CDNROUTE_DATA_DIR "/optimizer"
 

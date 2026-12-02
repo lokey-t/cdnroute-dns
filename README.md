@@ -1,23 +1,38 @@
 # CDNRoute DNS
 
-CDNRoute DNS 是基于 nanoDNS 的 PS5 单 ELF DNS 代理，针对 Steam 游戏内容和 GitHub 下载进行 CDN 节点优选。它使用真实 HTTPS 下载测速，在能够获得更好结果时为相应域名返回经过验证的 IP。实际速度取决于运营商、地区、候选节点和应用的 DNS 缓存。
+CDNRoute DNS 是运行在 PS5 本机的 DNS 代理。PS5 和应用访问域名前，会先向 DNS 查询连接地址。将 DNS 指向本软件后，可以统一选择解析服务器、为指定域名设定地址、按规则拦截域名，并对 Steam 和 GitHub 下载使用实测优选的 CDN 节点。
 
-[下载 v1.1](https://github.com/lokey-t/cdnroute-dns/releases/tag/cdnroute-v1.1) · [全部版本](https://github.com/lokey-t/cdnroute-dns/releases) · [测试报告](TEST_REPORT.md)
+[下载 v1.1.1](https://github.com/lokey-t/cdnroute-dns/releases/tag/cdnroute-v1.1.1) · [全部版本](https://github.com/lokey-t/cdnroute-dns/releases) · [测试报告](TEST_REPORT.md)
 
 ## 软件功能与用途
 
-- 在 PS5 本机保留 nanoDNS 的上游转发、域名覆盖、例外规则、默认 PSN 屏蔽规则和日志。
-- Steam 侧查询 SteamPipe 目录并使用公开游戏内容分块测速，可用于通过本机 DNS 下载 Steam 内容的 Playden 等应用。
-- GitHub 侧覆盖 Raw、源码归档和公开 Release 附件，对应 `raw.githubusercontent.com`、`codeload.github.com` 和 `release-assets.githubusercontent.com`。
-- 根据下载速率、成功率、首字节时间和稳定性评分，保留同域备用节点。自动复测、冷却和故障回退用于降低连到慢节点或失效节点的概率。
-- Web 管理页支持查看排行、测速历史和日志，以及手动测速、停用优选和恢复常规解析。Web 文件及 TLS 信任根都已内置，日常运行由 PS5 自行完成。
+### 本机 DNS 服务
+
+| 功能 | 实际用途 |
+| --- | --- |
+| 上游 DNS 转发 | PS5 查询普通网站或服务时，由本机代理依次询问 `dns.ini` 中配置的上游 DNS，并将响应返回给应用。可通过更换上游处理解析失败或慢响应。 |
+| 自定义域名地址 | 用 `[overrides]` 为指定域名或通配规则设置 IPv4 地址，例如把 `nas.home.arpa` 指向自家局域网服务器 `192.168.1.10`。 |
+| 域名屏蔽 | 可将匹配域名的 IPv4 查询指向 `0.0.0.0`。默认带有 nanoDNS 的部分 PlayStation 和更新相关域名屏蔽规则。命中规则的 PSN 功能可能不可用，规则可自行调整。 |
+| 例外放行 | 用 `[exceptions]` 为宽泛的屏蔽规则放行特定域名。命中例外的查询直接交给上游解析。 |
+| 本机监听和日志 | 默认在 IPv4 `127.0.0.1` 和 IPv6 `::1` 的 DNS 53 端口监听，可改绑定地址。`dns.log` 记录查询、命中规则及转发结果，用于排查访问故障。 |
+
+这些 DNS 功能包含在同一个 `cdnroute-dns.elf` 中。在管理页关闭 Steam 和 GitHub 优选后，本机 DNS 仍会按配置提供服务。
+
+### Steam 和 GitHub 下载节点优选
+
+- **Steam 游戏内容**。查询 SteamPipe 目录，使用公开游戏内容分块测试下载速度。通过本机 DNS 下载 Steam 内容的 Playden 等应用，可以在重新解析匹配域名后使用优选地址。
+- **GitHub 下载**。覆盖 Raw、源码归档和公开 Release 附件，分别测试 `raw.githubusercontent.com`、`codeload.github.com` 和 `release-assets.githubusercontent.com`。
+- **自动切换与回退**。下载速度、成功率、首字节时间和稳定性共同决定评分。程序定期复测，保留同域备用节点，必要时回到常规 DNS。
+- **Web 管理**。可查看节点排行、测速历史和日志，并手动测速、分别开关两个服务的优选，或恢复常规解析。页面和 TLS 信任根已内置。
+
+实际下载速度取决于运营商、地区、候选节点和应用自身的 DNS 缓存。
 
 ## 支持版本
 
 | 项目 | 版本或验证范围 |
 | --- | --- |
-| CDNRoute DNS | v1.1，发布资产为 PS5 x86-64 ELF |
-| PS5 固件 | PS5 Slim 13.6 已由用户实机验证正常。其他机型或固件待验证 |
+| CDNRoute DNS | v1.1.1，发布资产为 PS5 x86-64 ELF |
+| PS5 固件 | 用户报告 v1.1 在 PS5 Slim 13.6 上运行正常。v1.1.1 保持同一 DNS 和测速实现，尚未单独实机复测 |
 | ELF 加载器 | 按 ps5-payload-dev elfldr 的 TCP 9021 协议部署，上游参考版本 v0.28。实机使用的加载器版本暂未记录 |
 | PS5 Payload SDK | v0.50，已成功交叉编译 |
 | Playden for PS5 | v0.12.0 为源码核对基线。实际下载提速待实机验证 |
@@ -25,16 +40,13 @@ CDNRoute DNS 是基于 nanoDNS 的 PS5 单 ELF DNS 代理，针对 Steam 游戏�
 
 已运行宿主机 DNS、并发 HTTPS、证书拒绝、故障回退和 Web 鉴权测试，并检查了 PS5 ELF 的格式与导入库。详情见 [测试报告](TEST_REPORT.md)。
 
-## 上游 ELF 与所需工具
+## 运行必需的上游 ELF
 
-| 项目 | 用途 | 下载 |
-| --- | --- | --- |
-| `elfldr-ps5.elf` | 所需上游 ELF，负责接收 TCP 9021 的 PS5 payload。环境已启动 elfldr 时可直接使用 | [elfldr v0.28 发布页](https://github.com/ps5-payload-dev/elfldr/releases/tag/v0.28) · [ELF 下载](https://github.com/ps5-payload-dev/elfldr/releases/download/v0.28/elfldr-ps5.elf) |
-| `ftpsrv-ps5.elf` | 可选的文件读取工具，用于读取管理令牌、检查日志或复制自定义 DNS 规则 | [ftpsrv 发布页](https://github.com/ps5-payload-dev/ftpsrv/releases) · [ELF 下载](https://github.com/ps5-payload-dev/ftpsrv/releases/latest/download/ftpsrv-ps5.elf) |
-| PS5 Payload SDK | 提供 `prospero-deploy` 发送工具和源码交叉构建环境 | [SDK v0.50](https://github.com/ps5-payload-dev/sdk/releases/tag/v0.50) |
-| 同一局域网内的电脑或手机 | 安装时由能向 TCP 9021 发送 ELF 的工具部署。浏览器可用于管理，SHA-256 工具可用于校验发布文件 | [elfldr 上游发送示例](https://github.com/ps5-payload-dev/elfldr#usage-examples) |
+`elfldr-ps5.elf` 接收 TCP 9021 的 PS5 payload。若当前环境已启动可用的 elfldr，沿用现有加载器即可。[elfldr v0.28 发布页](https://github.com/ps5-payload-dev/elfldr/releases/tag/v0.28) · [ELF 下载](https://github.com/ps5-payload-dev/elfldr/releases/download/v0.28/elfldr-ps5.elf)
 
-原版 nanoDNS 的 DNS 功能已集成到 `cdnroute-dns.elf`。Playden 和 FTP 服务均为按需使用的应用或工具。
+## 安装所需工具
+
+使用处于同一局域网的电脑和能向 TCP 9021 发送 ELF 的工具。例如 Windows PowerShell，或 PS5 Payload SDK 提供的 `prospero-deploy`。SHA-256 工具用于核对下载，浏览器用于按需打开管理页。[SDK v0.50](https://github.com/ps5-payload-dev/sdk/releases/tag/v0.50) · [elfldr 上游发送示例](https://github.com/ps5-payload-dev/elfldr#usage-examples)
 
 ## 安装与升级
 
@@ -60,6 +72,10 @@ CDNRoute DNS 是基于 nanoDNS 的 PS5 单 ELF DNS 代理，针对 Steam 游戏�
 5. 需要管理时，从 PS5 读取 `/data/cdnroute-dns/optimizer/access-token.txt`，用同一可信局域网内的浏览器访问 `http://PS5_IP:8765`，输入令牌。令牌每次加载 ELF 时刷新。此步骤可跳过，自动优选会继续运行。
 
 Web 管理服务使用 HTTP。将 8765 留在可信局域网内。如果要保留原版的自定义规则，可在首次启动前创建 `/data/cdnroute-dns/`，把旧版的 `nanodns.ini` 复制到该目录并命名为 `dns.ini`。来自旧目录的日志路径会使用新版默认日志设置。
+
+## 推荐 ELF
+
+需要读取管理令牌、检查日志或复制自定义 DNS 规则时，可按需加载 `ftpsrv-ps5.elf`，用 FTP 客户端连接 PS5 的 TCP 2121。[ftpsrv 发布页](https://github.com/ps5-payload-dev/ftpsrv/releases) · [ELF 下载](https://github.com/ps5-payload-dev/ftpsrv/releases/latest/download/ftpsrv-ps5.elf)
 
 ## 实现原理
 
