@@ -91,7 +91,7 @@ Linux 构建使用 Clang/LLD/LLVM 18、Make、CMake、Ninja、Python 3、OpenSSL
 
 ~~~sh
 export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
-export LLVM_CONFIG=llvm-config-18
+export LLVM_CONFIG="$(command -v llvm-config-18)"
 make -f optimizer.mk host-test
 python3 scripts/build_network.py --sdk "$PS5_PAYLOAD_SDK"
 make

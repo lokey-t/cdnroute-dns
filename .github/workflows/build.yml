@@ -27,7 +27,8 @@ jobs:
           echo '2993a69e52fea04a32bf1753318fc60b3f918ab635bdf946870e7d1849557bb2  .deps/sdk.zip' | sha256sum --check
           unzip -q .deps/sdk.zip -d .deps
           echo "PS5_PAYLOAD_SDK=$PWD/.deps/ps5-payload-sdk" >> "$GITHUB_ENV"
-          echo "LLVM_CONFIG=llvm-config-18" >> "$GITHUB_ENV"
+          llvm_config=$(command -v llvm-config-18)
+          echo "LLVM_CONFIG=$llvm_config" >> "$GITHUB_ENV"
       - name: Cross-build HTTPS dependencies
         run: python3 scripts/build_network.py --sdk "$PS5_PAYLOAD_SDK"
       - name: Cross-build integrated PS5 payload
