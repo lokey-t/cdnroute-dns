@@ -2,6 +2,8 @@
 
 CDNRoute DNS 是运行在 PS5 本机的 DNS 代理。PS5 和应用访问域名前，会先向 DNS 查询连接地址。将 DNS 指向本软件后，可以统一选择解析服务器、为指定域名设定地址、按规则拦截域名，并对 Steam 和 GitHub 下载使用实测优选的 CDN 节点。
 
+软件预置部分 Sony 官方 PlayStation 服务和系统更新相关域名的屏蔽规则，帮助降低主机意外连接官方服务或获取系统更新的风险。
+
 [下载 v1.1](https://github.com/lokey-t/cdnroute-dns/releases/tag/cdnroute-v1.1) · [全部版本](https://github.com/lokey-t/cdnroute-dns/releases) · [测试报告](TEST_REPORT.md)
 
 ## 软件功能与用途
@@ -50,6 +52,7 @@ CDNRoute DNS 是运行在 PS5 本机的 DNS 代理。PS5 和应用访问域名�
 
 ## 适合这些使用场景
 
+- 希望 PS5 正常访问其他网络服务，同时屏蔽命中规则的 Sony 官方 PlayStation 和系统更新相关域名，减少误连官方服务或触发系统更新。
 - PS5 上下载 Steam 游戏或 GitHub 文件时速度不稳定，希望按实际下载表现优选 CDN 节点。
 - 已经在用 nanoDNS，希望继续使用本机 DNS，并把 CDN 优选集成进同一个 ELF。
 - 想为局域网服务指定域名地址、按规则屏蔽或放行域名，或者查看 DNS 日志排查解析问题。
