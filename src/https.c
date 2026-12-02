@@ -43,7 +43,7 @@ CURL *http_open(const Config *cfg, const char *url, const char *host, const char
     SET(CURLOPT_XFERINFOFUNCTION, progress);
     SET(CURLOPT_XFERINFODATA, (void *)cancel);
     SET(CURLOPT_NOPROGRESS, 0L);
-    SET(CURLOPT_USERAGENT, "nanoDNS-CDN-Optimizer/1.1");
+    SET(CURLOPT_USERAGENT, CDNROUTE_ID "/" CDNROUTE_VERSION);
     bool custom_ca = cfg->ca[0] != 0;
 #ifdef OPT_PS5
     if (custom_ca && !strcmp(cfg->ca, DEFAULT_DATA "/cacert.pem") &&

@@ -45,9 +45,9 @@ try {
         ForEach-Object { ".deps/network-ps5/lib/lib$_.a" })
     & $clangPath @target -Wno-unreachable-code-generic-assoc -DCJSON_NESTING_LIMIT=32 -c third_party/cjson/cJSON.c -o build/cjson-ps5.o
     Assert-Success "Cross-compiling cJSON"
-    & $clangPath @target @warnings -DPLATFORM_PS5=1 -DOPT_PS5=1 -DNANODNS_OPTIMIZER=1 @includes main.c @sources build/cjson-ps5.o @archives @link -o dist/nanodns.elf
-    Assert-Success "Linking nanoDNS and embedded CDN optimizer"
-    python scripts/verify_elf.py dist/nanodns.elf
+    & $clangPath @target @warnings -DPLATFORM_PS5=1 -DOPT_PS5=1 -DNANODNS_OPTIMIZER=1 @includes main.c @sources build/cjson-ps5.o @archives @link -o dist/cdnroute-dns.elf
+    Assert-Success "Linking CDNRoute DNS"
+    python scripts/verify_elf.py dist/cdnroute-dns.elf
     Assert-Success "Verifying PS5 ELF files"
 } finally {
     Pop-Location

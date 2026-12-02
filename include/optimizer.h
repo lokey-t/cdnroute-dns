@@ -11,7 +11,9 @@
 #include <curl/curl.h>
 #include "cJSON.h"
 
-#define DEFAULT_DATA "/data/steam-cdn-optimizer"
+#include "cdnroute_identity.h"
+
+#define DEFAULT_DATA CDNROUTE_OPTIMIZER_DIR
 #define HOST_SIZE 254
 #define IP_SIZE 46
 #define MAX_NODES 64

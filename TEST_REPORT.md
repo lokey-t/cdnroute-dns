@@ -1,6 +1,6 @@
 # 单文件版测试报告
 
-验证日期为 2026 年 12 月 2 日。
+验证日期为 2026 年 12 月 3 日。
 
 ## 宿主机测试
 
@@ -20,7 +20,7 @@
 
 ## PS5 交叉编译
 
-使用 PS5 Payload SDK v0.50、LLVM 21.1.4、curl 8.22.0 和 Mbed TLS 3.6.7 生成一个 `nanodns.elf`。核验 ELF64、x86-64 PIE、16 KiB LOAD 段对齐和三个 PS5 SPRX 导入。产物包含 nanoDNS、Steam/GitHub 优选、内置 Web 静态文件和固定 SHA-256 的 Mozilla CA 数据。
+使用 PS5 Payload SDK v0.50、LLVM 21.1.4、curl 8.22.0 和 Mbed TLS 3.6.7 生成一个 `cdnroute-dns.elf`。核验 ELF64、x86-64 PIE、16 KiB LOAD 段对齐和三个 PS5 SPRX 导入。打包前检查了 ELF 中的独立配置、日志和优化器目录。产物包含 nanoDNS、Steam/GitHub 优选、内置 Web 静态文件和固定 SHA-256 的 Mozilla CA 数据。
 
 ## PS5 实机验证
 

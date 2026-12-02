@@ -89,6 +89,8 @@ static bool config_parse(const cJSON *obj, Config *cfg)
         !get_text(obj, "sample_path", cfg->path, sizeof(cfg->path)) || !valid_sample_path(cfg->path) ||
         !get_text(obj, "ca_file", cfg->ca, sizeof(cfg->ca))) return false;
 #ifdef OPT_PS5
+    /* The older build generated this path before the CA bundle was embedded. */
+    if (!strcmp(cfg->ca, "/data/steam-cdn-optimizer/cacert.pem")) cfg->ca[0] = 0;
     if (cfg->ca[0] && cfg->ca[0] != '/') return false;
 #endif
     const cJSON *dns = cJSON_GetObjectItemCaseSensitive(obj, "upstream_dns");

@@ -1,6 +1,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -27,19 +28,32 @@
 #include <ps5/kernel.h>
 #include <ps5/klog.h>
 #ifdef NANODNS_OPTIMIZER
+#include "include/cdnroute_identity.h"
 #include "include/embedded_optimizer.h"
-#endif
+#define PAYLOAD_EXEC_NAME CDNROUTE_ID
+#else
 #define PAYLOAD_EXEC_NAME "nanodns.elf"
+#endif
 #else
 #error "Define PLATFORM_PS4 or PLATFORM_PS5"
 #endif
 
+#ifdef NANODNS_OPTIMIZER
+#define APP_NAME CDNROUTE_NAME
+#define APP_VERSION CDNROUTE_VERSION
+#define DATA_DIR CDNROUTE_DATA_DIR
+#define CONFIG_PATH DATA_DIR "/dns.ini"
+#define DEFAULT_LOG_PATH DATA_DIR "/dns.log"
+#define APP_LOG_TAG "[cdnroute-dns]"
+#else
 #define APP_NAME "NanoDNS"
 #define APP_VERSION "0.4"
-#define APP_COPYRIGHT "(c) Drakmor"
 #define DATA_DIR "/data/nanodns"
 #define CONFIG_PATH DATA_DIR "/nanodns.ini"
 #define DEFAULT_LOG_PATH DATA_DIR "/nanodns.log"
+#define APP_LOG_TAG "[nanodns]"
+#endif
+#define APP_COPYRIGHT "(c) Drakmor"
 #define DNS_PORT 53
 #define MAX_DNS_PACKET 4096
 #define MAX_UPSTREAMS 8
@@ -223,13 +237,21 @@ logger_init(const app_config_t *cfg) {
   }
 
   g_debug_enabled = cfg->debug_enabled ? 1 : 0;
+#ifdef NANODNS_OPTIMIZER
+  int fd = open(cfg->log_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+  g_log_file = fd < 0 ? NULL : fdopen(fd, "w");
+  if(fd >= 0 && g_log_file == NULL) {
+    close(fd);
+  }
+#else
   g_log_file = fopen(cfg->log_path, "w");
+#endif
   if(g_log_file == NULL) {
     if(!g_debug_enabled) {
       g_debug_enabled = 1;
     }
 
-    snprintf(buf, sizeof(buf), "[nanodns] failed to open log file %s: %s\n",
+    snprintf(buf, sizeof(buf), APP_LOG_TAG " failed to open log file %s: %s\n",
              cfg->log_path, strerror(errno));
     log_emit_direct(buf, g_debug_enabled);
     return -1;
@@ -266,7 +288,7 @@ log_printf(const char *fmt, ...) {
 
 static void
 log_errno(const char *what) {
-  log_printf("[nanodns] %s: %s\n", what, strerror(errno));
+  log_printf(APP_LOG_TAG " %s: %s\n", what, strerror(errno));
 }
 
 static const char *
@@ -631,7 +653,7 @@ terminate_existing_instances(const char *name) {
   pid_t pid;
 
   while((pid = find_pid(name)) > 0) {
-    log_printf("[nanodns] terminating previous instance pid=%d name=%s\n", pid,
+    log_printf(APP_LOG_TAG " terminating previous instance pid=%d name=%s\n", pid,
                name);
     if(kill(pid, SIGKILL) != 0) {
       log_errno("kill(previous instance)");
@@ -649,7 +671,11 @@ static int
 ensure_runtime_dir_exists(const char *path) {
   struct stat st;
 
+#ifdef NANODNS_OPTIMIZER
+  if(lstat(path, &st) == 0) {
+#else
   if(stat(path, &st) == 0) {
+#endif
     if(S_ISDIR(st.st_mode)) {
       return 0;
     }
@@ -773,7 +799,7 @@ load_config(const char *path, app_config_t *cfg) {
         config_add_exception(cfg, key);
         if(cfg->exception_count == before) {
           config_add_warning(cfg,
-                             "[nanodns] warning: %s:%zu too many exception rules, ignoring '%s'\n",
+                             APP_LOG_TAG " warning: %s:%zu too many exception rules, ignoring '%s'\n",
                              path, line_no, key);
         }
       }
@@ -799,7 +825,22 @@ load_config(const char *path, app_config_t *cfg) {
          !strcasecmp(key, "quiet") || !strcasecmp(key, "bind") ||
          !strcasecmp(key, "bind6")))) {
       if(!strcasecmp(key, "log")) {
+#ifdef NANODNS_OPTIMIZER
+        const char *file = value;
+        if(!strncmp(file, DATA_DIR "/", sizeof(DATA_DIR))) {
+          file += sizeof(DATA_DIR);
+        }
+        size_t file_len = strlen(file);
+        if(file_len <= 4 || strcmp(file + file_len - 4, ".log") || strchr(file, '/') || strchr(file, '\\') ||
+           file_len + sizeof(DATA_DIR) >= sizeof(cfg->log_path)) {
+          config_add_warning(cfg, APP_LOG_TAG " warning: %s:%zu log must be inside %s, keeping %s\n",
+                             path, line_no, DATA_DIR, cfg->log_path);
+        } else {
+          snprintf(cfg->log_path, sizeof(cfg->log_path), DATA_DIR "/%s", file);
+        }
+#else
         snprintf(cfg->log_path, sizeof(cfg->log_path), "%s", value);
+#endif
       } else if(!strcasecmp(key, "debug")) {
         int parsed_debug;
 
@@ -807,7 +848,7 @@ load_config(const char *path, app_config_t *cfg) {
           cfg->debug_enabled = parsed_debug != 0 ? 1 : 0;
         } else {
           config_add_warning(cfg,
-                             "[nanodns] warning: %s:%zu invalid debug value '%s', keeping %s\n",
+                             APP_LOG_TAG " warning: %s:%zu invalid debug value '%s', keeping %s\n",
                              path, line_no, value,
                              cfg->debug_enabled ? "enabled" : "disabled");
         }
@@ -818,14 +859,14 @@ load_config(const char *path, app_config_t *cfg) {
           cfg->quiet_enabled = parsed_quiet != 0 ? 1 : 0;
         } else {
           config_add_warning(cfg,
-                             "[nanodns] warning: %s:%zu invalid quiet value '%s', keeping %s\n",
+                             APP_LOG_TAG " warning: %s:%zu invalid quiet value '%s', keeping %s\n",
                              path, line_no, value,
                              cfg->quiet_enabled ? "enabled" : "disabled");
         }
       } else if(!strcasecmp(key, "bind")) {
         if(config_set_bind_address(cfg, value) != 0) {
           config_add_warning(cfg,
-                             "[nanodns] warning: %s:%zu invalid bind address '%s', keeping %s\n",
+                             APP_LOG_TAG " warning: %s:%zu invalid bind address '%s', keeping %s\n",
                              path, line_no, value, cfg->bind_text);
         }
       } else if(!strcasecmp(key, "bind6")) {
@@ -833,7 +874,7 @@ load_config(const char *path, app_config_t *cfg) {
           config_disable_bind6_address(cfg);
         } else if(config_set_bind6_address(cfg, value) != 0) {
           config_add_warning(cfg,
-                             "[nanodns] warning: %s:%zu invalid bind6 address '%s', keeping %s\n",
+                             APP_LOG_TAG " warning: %s:%zu invalid bind6 address '%s', keeping %s\n",
                              path, line_no, value, cfg->bind6_text);
         }
       }
@@ -846,11 +887,11 @@ load_config(const char *path, app_config_t *cfg) {
 
         if(inet_pton(AF_INET, value, &addr) != 1) {
           config_add_warning(cfg,
-                             "[nanodns] warning: %s:%zu invalid upstream server '%s', ignoring\n",
+                             APP_LOG_TAG " warning: %s:%zu invalid upstream server '%s', ignoring\n",
                              path, line_no, value);
         } else if(config_add_upstream(cfg, value) != 0) {
           config_add_warning(cfg,
-                             "[nanodns] warning: %s:%zu too many upstream servers, ignoring '%s'\n",
+                             APP_LOG_TAG " warning: %s:%zu too many upstream servers, ignoring '%s'\n",
                              path, line_no, value);
         }
       } else if(!strcasecmp(key, "timeout_ms")) {
@@ -861,7 +902,7 @@ load_config(const char *path, app_config_t *cfg) {
           cfg->timeout_ms = parsed_timeout;
         } else {
           config_add_warning(cfg,
-                             "[nanodns] warning: %s:%zu invalid timeout_ms '%s', using %d\n",
+                             APP_LOG_TAG " warning: %s:%zu invalid timeout_ms '%s', using %d\n",
                              path, line_no, value, DEFAULT_TIMEOUT_MS);
           cfg->timeout_ms = DEFAULT_TIMEOUT_MS;
         }
@@ -870,11 +911,11 @@ load_config(const char *path, app_config_t *cfg) {
       int rc = config_add_rule(cfg, key, value);
       if(rc == -2) {
         config_add_warning(cfg,
-                           "[nanodns] warning: %s:%zu invalid override IPv4 '%s' for mask '%s', ignoring\n",
+                           APP_LOG_TAG " warning: %s:%zu invalid override IPv4 '%s' for mask '%s', ignoring\n",
                            path, line_no, value, key);
       } else if(rc != 0) {
         config_add_warning(cfg,
-                           "[nanodns] warning: %s:%zu too many override rules, ignoring '%s=%s'\n",
+                           APP_LOG_TAG " warning: %s:%zu too many override rules, ignoring '%s=%s'\n",
                            path, line_no, key, value);
       }
     }
@@ -924,13 +965,13 @@ send_startup_notification(const app_config_t *cfg, bool ipv4_listening,
                   APP_COPYRIGHT);
   }
   if(rc < 0 || (size_t)rc >= sizeof(req.message)) {
-    log_printf("[nanodns] failed to build startup notification message\n");
+    log_printf(APP_LOG_TAG " failed to build startup notification message\n");
     return -1;
   }
 
   rc = sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
   if(rc != 0) {
-    log_printf("[nanodns] sceKernelSendNotificationRequest failed: %d\n", rc);
+    log_printf(APP_LOG_TAG " sceKernelSendNotificationRequest failed: %d\n", rc);
     return -1;
   }
 
@@ -946,11 +987,11 @@ elevate_privileges(void) {
   return 0;
 #else
   if(kernel_set_ucred_authid(pid, PRIVILEGED_AUTHID) != 0) {
-    log_printf("[nanodns] unable to change AuthID for pid %d\n", pid);
+    log_printf(APP_LOG_TAG " unable to change AuthID for pid %d\n", pid);
     return -1;
   }
 
-  log_printf("[nanodns] AuthID updated for pid %d\n", pid);
+  log_printf(APP_LOG_TAG " AuthID updated for pid %d\n", pid);
   return 0;
 #endif
 }
@@ -1307,7 +1348,7 @@ log_dns_query(const dns_question_t *question, const struct sockaddr *client) {
 
   format_sockaddr(client, client_ip, sizeof(client_ip), &client_port);
 
-  log_printf("[nanodns] query from=%s%s%s:%u id=0x%04x qname=%s qtype=%s(%u) qclass=%u\n",
+  log_printf(APP_LOG_TAG " query from=%s%s%s:%u id=0x%04x qname=%s qtype=%s(%u) qclass=%u\n",
              client->sa_family == AF_INET6 ? "[" : "", client_ip,
              client->sa_family == AF_INET6 ? "]" : "", client_port,
              question->id, question->qname[0] ? question->qname : ".",
@@ -1328,13 +1369,13 @@ log_answer_record(const uint8_t *packet, size_t packet_len, size_t *offset,
   char ipbuf[INET6_ADDRSTRLEN];
 
   if(dns_expand_name(packet, packet_len, offset, name, sizeof(name)) != 0) {
-    log_printf("[nanodns]   answer[%zu] <invalid owner name>\n", index);
+    log_printf(APP_LOG_TAG "   answer[%zu] <invalid owner name>\n", index);
     *offset = packet_len;
     return;
   }
 
   if(*offset + 10 > packet_len) {
-    log_printf("[nanodns]   answer[%zu] <truncated rr header>\n", index);
+    log_printf(APP_LOG_TAG "   answer[%zu] <truncated rr header>\n", index);
     *offset = packet_len;
     return;
   }
@@ -1346,7 +1387,7 @@ log_answer_record(const uint8_t *packet, size_t packet_len, size_t *offset,
   *offset += 10;
 
   if(*offset + rdlength > packet_len) {
-    log_printf("[nanodns]   answer[%zu] <truncated rr data>\n", index);
+    log_printf(APP_LOG_TAG "   answer[%zu] <truncated rr data>\n", index);
     *offset = packet_len;
     return;
   }
@@ -1355,21 +1396,21 @@ log_answer_record(const uint8_t *packet, size_t packet_len, size_t *offset,
 
   if(type == 1 && rdlength == 4 &&
      inet_ntop(AF_INET, &packet[rdata_offset], ipbuf, sizeof(ipbuf)) != NULL) {
-    log_printf("[nanodns]   answer[%zu] name=%s type=A ttl=%u class=%u data=%s\n",
+    log_printf(APP_LOG_TAG "   answer[%zu] name=%s type=A ttl=%u class=%u data=%s\n",
                index, name[0] ? name : ".", ttl, klass, ipbuf);
   } else if(type == 28 && rdlength == 16 &&
             inet_ntop(AF_INET6, &packet[rdata_offset], ipbuf,
                       sizeof(ipbuf)) != NULL) {
-    log_printf("[nanodns]   answer[%zu] name=%s type=AAAA ttl=%u class=%u data=%s\n",
+    log_printf(APP_LOG_TAG "   answer[%zu] name=%s type=AAAA ttl=%u class=%u data=%s\n",
                index, name[0] ? name : ".", ttl, klass, ipbuf);
   } else if((type == 2 || type == 5 || type == 12) &&
             dns_expand_name(packet, packet_len, &rdata_offset, target,
                             sizeof(target)) == 0) {
-    log_printf("[nanodns]   answer[%zu] name=%s type=%s ttl=%u class=%u data=%s\n",
+    log_printf(APP_LOG_TAG "   answer[%zu] name=%s type=%s ttl=%u class=%u data=%s\n",
                index, name[0] ? name : ".", dns_type_to_string(type), ttl, klass,
                target[0] ? target : ".");
   } else {
-    log_printf("[nanodns]   answer[%zu] name=%s type=%s(%u) ttl=%u class=%u rdlen=%u\n",
+    log_printf(APP_LOG_TAG "   answer[%zu] name=%s type=%s(%u) ttl=%u class=%u rdlen=%u\n",
                index, name[0] ? name : ".", dns_type_to_string(type), type, ttl,
                klass, rdlength);
   }
@@ -1385,14 +1426,14 @@ log_dns_response(const uint8_t *packet, size_t packet_len, const char *via) {
   size_t offset;
 
   if(dns_parse_question(packet, packet_len, &question) != 0) {
-    log_printf("[nanodns] response via=%s <failed to parse>\n", via);
+    log_printf(APP_LOG_TAG " response via=%s <failed to parse>\n", via);
     return;
   }
 
   flags = read_u16(&packet[2]);
   rcode = (uint16_t)(flags & 0x000f);
 
-  log_printf("[nanodns] response via=%s id=0x%04x qname=%s qtype=%s(%u) rcode=%s(%u) answers=%u authority=%u additional=%u\n",
+  log_printf(APP_LOG_TAG " response via=%s id=0x%04x qname=%s qtype=%s(%u) rcode=%s(%u) answers=%u authority=%u additional=%u\n",
              via, question.id, question.qname[0] ? question.qname : ".",
              dns_type_to_string(question.qtype), question.qtype,
              dns_rcode_to_string(rcode), rcode, read_u16(&packet[6]),
@@ -1416,14 +1457,14 @@ open_upstream_socket(const upstream_t *upstream) {
 
   fd = socket(AF_INET, SOCK_DGRAM, 0);
   if(fd < 0) {
-    log_printf("[nanodns] upstream %s socket failed: %s\n", upstream->text,
+    log_printf(APP_LOG_TAG " upstream %s socket failed: %s\n", upstream->text,
                strerror(errno));
     return -1;
   }
 
   if(connect(fd, (struct sockaddr *)&upstream_addr, sizeof(upstream_addr)) !=
      0) {
-    log_printf("[nanodns] upstream %s connect failed: %s\n", upstream->text,
+    log_printf(APP_LOG_TAG " upstream %s connect failed: %s\n", upstream->text,
                strerror(errno));
     close(fd);
     return -1;
@@ -1470,9 +1511,9 @@ static void
 log_server_listener_addr(const app_config_t *cfg, const server_listener_t *listener,
                          const char *prefix) {
   if(listener->family == AF_INET6) {
-    log_printf("[nanodns] %s [%s]:%d\n", prefix, cfg->bind6_text, DNS_PORT);
+    log_printf(APP_LOG_TAG " %s [%s]:%d\n", prefix, cfg->bind6_text, DNS_PORT);
   } else {
-    log_printf("[nanodns] %s %s:%d\n", prefix, cfg->bind_text, DNS_PORT);
+    log_printf(APP_LOG_TAG " %s %s:%d\n", prefix, cfg->bind_text, DNS_PORT);
   }
 }
 
@@ -1498,7 +1539,7 @@ open_server_socket4(const app_config_t *cfg) {
   listen_addr.sin_addr = cfg->bind_addr;
 
   if(bind(fd, (struct sockaddr *)&listen_addr, sizeof(listen_addr)) != 0) {
-    log_printf("[nanodns] bind(%s:%d) failed: %s\n", cfg->bind_text, DNS_PORT,
+    log_printf(APP_LOG_TAG " bind(%s:%d) failed: %s\n", cfg->bind_text, DNS_PORT,
                strerror(errno));
     close(fd);
     return -1;
@@ -1519,19 +1560,19 @@ open_server_socket6(const app_config_t *cfg) {
 
   fd = socket(AF_INET6, SOCK_DGRAM, 0);
   if(fd < 0) {
-    log_printf("[nanodns] warning: IPv6 listener unavailable: %s\n",
+    log_printf(APP_LOG_TAG " warning: IPv6 listener unavailable: %s\n",
                strerror(errno));
     return -1;
   }
 
   if(setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) != 0) {
-    log_printf("[nanodns] warning: setsockopt(SO_REUSEADDR, ipv6): %s\n",
+    log_printf(APP_LOG_TAG " warning: setsockopt(SO_REUSEADDR, ipv6): %s\n",
                strerror(errno));
   }
 
 #ifdef IPV6_V6ONLY
   if(setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &reuse, sizeof(reuse)) != 0) {
-    log_printf("[nanodns] warning: setsockopt(IPV6_V6ONLY): %s\n",
+    log_printf(APP_LOG_TAG " warning: setsockopt(IPV6_V6ONLY): %s\n",
                strerror(errno));
   }
 #endif
@@ -1542,7 +1583,7 @@ open_server_socket6(const app_config_t *cfg) {
   listen_addr.sin6_addr = cfg->bind6_addr;
 
   if(bind(fd, (struct sockaddr *)&listen_addr, sizeof(listen_addr)) != 0) {
-    log_printf("[nanodns] warning: IPv6 bind([%s]:%d) failed: %s\n",
+    log_printf(APP_LOG_TAG " warning: IPv6 bind([%s]:%d) failed: %s\n",
                cfg->bind6_text, DNS_PORT, strerror(errno));
     close(fd);
     return -1;
@@ -1635,7 +1676,7 @@ forward_query_to_upstream(const app_config_t *cfg, const uint8_t *request,
     }
 
     if(drain_upstream_socket(fd) != 0) {
-      log_printf("[nanodns] upstream %s drain failed, reconnecting\n",
+      log_printf(APP_LOG_TAG " upstream %s drain failed, reconnecting\n",
                  cfg->upstreams[i].text);
       close_upstream_socket(&upstream_fds[i]);
       fd = open_upstream_socket(&cfg->upstreams[i]);
@@ -1647,7 +1688,7 @@ forward_query_to_upstream(const app_config_t *cfg, const uint8_t *request,
     }
 
     if(send(fd, request, request_len, 0) < 0) {
-      log_printf("[nanodns] upstream %s send failed: %s\n",
+      log_printf(APP_LOG_TAG " upstream %s send failed: %s\n",
                  cfg->upstreams[i].text, strerror(errno));
       close_upstream_socket(&upstream_fds[i]);
       continue;
@@ -1661,14 +1702,14 @@ forward_query_to_upstream(const app_config_t *cfg, const uint8_t *request,
       int64_t timeout_ms = deadline_ms - now_ms();
 
       if(timeout_ms <= 0) {
-        log_printf("[nanodns] upstream %s timed out\n", cfg->upstreams[i].text);
+        log_printf(APP_LOG_TAG " upstream %s timed out\n", cfg->upstreams[i].text);
         close_upstream_socket(&upstream_fds[i]);
         break;
       }
 
       poll_rc = poll(&pfd, 1, (int)timeout_ms);
       if(poll_rc == 0) {
-        log_printf("[nanodns] upstream %s timed out\n",
+        log_printf(APP_LOG_TAG " upstream %s timed out\n",
                    cfg->upstreams[i].text);
         close_upstream_socket(&upstream_fds[i]);
         break;
@@ -1679,7 +1720,7 @@ forward_query_to_upstream(const app_config_t *cfg, const uint8_t *request,
           continue;
         }
 
-        log_printf("[nanodns] upstream %s poll failed: %s\n",
+        log_printf(APP_LOG_TAG " upstream %s poll failed: %s\n",
                    cfg->upstreams[i].text, strerror(errno));
         close_upstream_socket(&upstream_fds[i]);
         break;
@@ -1688,17 +1729,17 @@ forward_query_to_upstream(const app_config_t *cfg, const uint8_t *request,
       if((pfd.revents & POLLIN) != 0) {
         ssize_t nread = recv(fd, response, response_cap, 0);
         if(nread < 0) {
-          log_printf("[nanodns] upstream %s recv failed: %s\n",
+          log_printf(APP_LOG_TAG " upstream %s recv failed: %s\n",
                      cfg->upstreams[i].text, strerror(errno));
           close_upstream_socket(&upstream_fds[i]);
           break;
         } else if((size_t)nread < 12) {
-          log_printf("[nanodns] upstream %s returned short packet (%zd bytes)\n",
+          log_printf(APP_LOG_TAG " upstream %s returned short packet (%zd bytes)\n",
                      cfg->upstreams[i].text, nread);
           close_upstream_socket(&upstream_fds[i]);
           break;
         } else if(read_u16(response) != request_id) {
-          log_printf("[nanodns] upstream %s returned mismatched id 0x%04x\n",
+          log_printf(APP_LOG_TAG " upstream %s returned mismatched id 0x%04x\n",
                      cfg->upstreams[i].text, read_u16(response));
           close_upstream_socket(&upstream_fds[i]);
           break;
@@ -1708,7 +1749,7 @@ forward_query_to_upstream(const app_config_t *cfg, const uint8_t *request,
           return 0;
         }
       } else if((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
-        log_printf("[nanodns] upstream %s poll events=0x%x\n",
+        log_printf(APP_LOG_TAG " upstream %s poll events=0x%x\n",
                    cfg->upstreams[i].text, pfd.revents);
         close_upstream_socket(&upstream_fds[i]);
         break;
@@ -1744,7 +1785,7 @@ handle_dns_request(const app_config_t *cfg, int server_fd, int *upstream_fds,
   size_t response_len = 0;
 
   if(dns_parse_question(request, request_len, &question) != 0) {
-    log_printf("[nanodns] received malformed DNS packet (%zu bytes)\n",
+    log_printf(APP_LOG_TAG " received malformed DNS packet (%zu bytes)\n",
                request_len);
     return;
   }
@@ -1755,7 +1796,7 @@ handle_dns_request(const app_config_t *cfg, int server_fd, int *upstream_fds,
     const override_rule_t *rule = NULL;
 
     if(has_matching_exception(cfg, question.qname)) {
-      log_printf("[nanodns] exception matched, bypassing override for %s\n",
+      log_printf(APP_LOG_TAG " exception matched, bypassing override for %s\n",
                  question.qname);
     } else {
       rule = find_matching_rule(cfg, question.qname);
@@ -1780,7 +1821,7 @@ handle_dns_request(const app_config_t *cfg, int server_fd, int *upstream_fds,
       int build_rc;
       const char *response_via;
 
-      log_printf("[nanodns] override matched %s -> %s for %s\n", rule->mask,
+      log_printf(APP_LOG_TAG " override matched %s -> %s for %s\n", rule->mask,
                  rule->text, question.qname);
 
       if(question.qtype == 1 || question.qtype == 255) {
@@ -1810,7 +1851,7 @@ handle_dns_request(const app_config_t *cfg, int server_fd, int *upstream_fds,
         return;
       }
 
-      log_printf("[nanodns] failed to build override response for %s\n",
+      log_printf(APP_LOG_TAG " failed to build override response for %s\n",
                  question.qname);
     }
   }
@@ -1828,7 +1869,7 @@ handle_dns_request(const app_config_t *cfg, int server_fd, int *upstream_fds,
     }
   }
 
-  log_printf("[nanodns] all upstreams failed for %s\n", question.qname);
+  log_printf(APP_LOG_TAG " all upstreams failed for %s\n", question.qname);
   if(build_error_response(request, request_len, &question, 2, response,
                           sizeof(response), &response_len) == 0) {
     send_dns_response_to_client(server_fd, response, response_len, client_addr,
@@ -1847,7 +1888,7 @@ handle_server_listener_event(const app_config_t *cfg,
   ssize_t received;
 
   if((revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
-    log_printf("[nanodns] %s listening socket poll events=0x%x, recreating\n",
+    log_printf(APP_LOG_TAG " %s listening socket poll events=0x%x, recreating\n",
                listener->name, revents);
     invalidate_server_listener(listener);
     return;
@@ -1951,7 +1992,12 @@ main(void) {
 
   data_dir_state = ensure_runtime_dir_exists(DATA_DIR);
   if(data_dir_state < 0) {
+#ifdef NANODNS_OPTIMIZER
+    fprintf(stderr, APP_LOG_TAG " cannot use %s: %s\n", DATA_DIR, strerror(errno));
+    return EXIT_FAILURE;
+#else
     data_dir_errno = errno;
+#endif
   }
 
   config_state = ensure_default_config_exists(CONFIG_PATH);
@@ -1976,52 +2022,52 @@ main(void) {
   }
 
   if(data_dir_state == 1) {
-    log_printf("[nanodns] created runtime directory %s\n", DATA_DIR);
+    log_printf(APP_LOG_TAG " created runtime directory %s\n", DATA_DIR);
   } else if(data_dir_state < 0) {
-    log_printf("[nanodns] could not create %s: %s\n", DATA_DIR,
+    log_printf(APP_LOG_TAG " could not create %s: %s\n", DATA_DIR,
                strerror(data_dir_errno));
   }
 
   if(config_state == 1) {
-    log_printf("[nanodns] created default config at %s\n", CONFIG_PATH);
+    log_printf(APP_LOG_TAG " created default config at %s\n", CONFIG_PATH);
   } else if(config_state < 0) {
-    log_printf("[nanodns] could not create %s: %s\n", CONFIG_PATH,
+    log_printf(APP_LOG_TAG " could not create %s: %s\n", CONFIG_PATH,
                strerror(config_errno));
   }
 
   if(!config_loaded) {
-    log_printf("[nanodns] could not fully load %s, using fallback defaults\n",
+    log_printf(APP_LOG_TAG " could not fully load %s, using fallback defaults\n",
                CONFIG_PATH);
   }
 
   if(g_log_file != NULL) {
-    log_printf("[nanodns] log file: %s\n", cfg.log_path);
+    log_printf(APP_LOG_TAG " log file: %s\n", cfg.log_path);
   }
-  log_printf("[nanodns] debug output: %s\n",
+  log_printf(APP_LOG_TAG " debug output: %s\n",
              cfg.debug_enabled ? "enabled" : "disabled");
-  log_printf("[nanodns] quiet mode: %s\n",
+  log_printf(APP_LOG_TAG " quiet mode: %s\n",
              cfg.quiet_enabled ? "enabled" : "disabled");
-  log_printf("[nanodns] bind IPv4: %s:%d\n", cfg.bind_text, DNS_PORT);
+  log_printf(APP_LOG_TAG " bind IPv4: %s:%d\n", cfg.bind_text, DNS_PORT);
   if(cfg.bind6_enabled) {
-    log_printf("[nanodns] bind IPv6: [%s]:%d\n", cfg.bind6_text, DNS_PORT);
+    log_printf(APP_LOG_TAG " bind IPv6: [%s]:%d\n", cfg.bind6_text, DNS_PORT);
   } else {
-    log_printf("[nanodns] bind IPv6: disabled\n");
+    log_printf(APP_LOG_TAG " bind IPv6: disabled\n");
   }
-  log_printf("[nanodns] config loaded: %zu upstream(s), %zu rule(s), %zu exception(s), timeout=%dms\n",
+  log_printf(APP_LOG_TAG " config loaded: %zu upstream(s), %zu rule(s), %zu exception(s), timeout=%dms\n",
              cfg.upstream_count, cfg.rule_count, cfg.exception_count,
              cfg.timeout_ms);
 
   for(size_t i = 0; i < cfg.upstream_count; ++i) {
-    log_printf("[nanodns] upstream[%zu] = %s\n", i, cfg.upstreams[i].text);
+    log_printf(APP_LOG_TAG " upstream[%zu] = %s\n", i, cfg.upstreams[i].text);
   }
 
   for(size_t i = 0; i < cfg.rule_count; ++i) {
-    log_printf("[nanodns] rule[%zu] = %s -> %s\n", i, cfg.rules[i].mask,
+    log_printf(APP_LOG_TAG " rule[%zu] = %s -> %s\n", i, cfg.rules[i].mask,
                cfg.rules[i].text);
   }
 
   for(size_t i = 0; i < cfg.exception_count; ++i) {
-    log_printf("[nanodns] exception[%zu] = %s\n", i, cfg.exceptions[i].mask);
+    log_printf(APP_LOG_TAG " exception[%zu] = %s\n", i, cfg.exceptions[i].mask);
   }
 
 #if defined(PLATFORM_PS5)
@@ -2062,9 +2108,9 @@ main(void) {
     }
   }
   if(!cfg.bind6_enabled) {
-    log_printf("[nanodns] IPv6 listener disabled by config\n");
+    log_printf(APP_LOG_TAG " IPv6 listener disabled by config\n");
   } else if(listeners[SERVER_LISTENER_IPV6].fd < 0) {
-    log_printf("[nanodns] continuing without IPv6 listener\n");
+    log_printf(APP_LOG_TAG " continuing without IPv6 listener\n");
   }
 
   if(!cfg.quiet_enabled) {
@@ -2075,7 +2121,7 @@ main(void) {
 
 #ifdef NANODNS_OPTIMIZER
   if(!optimizer_attach(cfg.quiet_enabled != 0)) {
-    log_printf("[nanodns] optimizer unavailable; DNS service remains active\n");
+    log_printf(APP_LOG_TAG " optimizer unavailable; DNS service remains active\n");
   }
 #endif
 
@@ -2139,7 +2185,7 @@ main(void) {
     }
   }
 
-  log_printf("[nanodns] shutting down\n");
+  log_printf(APP_LOG_TAG " shutting down\n");
   for(size_t i = 0; i < SERVER_LISTENER_COUNT; ++i) {
     invalidate_server_listener(&listeners[i]);
   }

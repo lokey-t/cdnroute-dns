@@ -18,7 +18,7 @@ include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
 endif
 
 .PHONY: all host-test clean
-all: $(OUT)/nanodns.elf
+all: $(OUT)/cdnroute-dns.elf
 
 $(WEB_HEADER): web/index.html web/app.css web/app.js scripts/embed_web.py
 	$(PYTHON) scripts/embed_web.py $@
@@ -30,7 +30,7 @@ build/cjson-ps5.o: $(JSON_DIR)/cJSON.c $(JSON_DIR)/cJSON.h
 	mkdir -p build
 	$(CC) -O2 -std=c11 -Wno-unreachable-code-generic-assoc -DCJSON_NESTING_LIMIT=32 -c $< -o $@
 
-$(OUT)/nanodns.elf: main.c $(SRC) $(HEADERS) $(WEB_HEADER) $(CA_HEADER) build/cjson-ps5.o $(NETWORK_LIBS)
+$(OUT)/cdnroute-dns.elf: main.c $(SRC) $(HEADERS) $(WEB_HEADER) $(CA_HEADER) build/cjson-ps5.o $(NETWORK_LIBS)
 	@test -n "$(PS5_PAYLOAD_SDK)" || { echo "Set PS5_PAYLOAD_SDK before building the PS5 ELF"; exit 1; }
 	mkdir -p $(OUT)
 	$(CC) -Wall -Wextra -Werror -O2 -std=c11 -DOPT_PS5=1 -DPLATFORM_PS5=1 -DNANODNS_OPTIMIZER=1 $(COMMON) \
@@ -51,4 +51,4 @@ host-test: build/host/unit build/host/steam-cdn-optimizer
 	$(PYTHON) tests/test_service.py build/host/steam-cdn-optimizer build/host/unit
 
 clean:
-	rm -rf build/host $(WEB_HEADER) $(CA_HEADER) $(OUT)/nanodns.elf
+	rm -rf build/host $(WEB_HEADER) $(CA_HEADER) $(OUT)/cdnroute-dns.elf

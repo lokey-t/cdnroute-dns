@@ -118,8 +118,8 @@ static int run_service(const char *data)
     }
     strcpy(app.phase, "idle");
     app.next_scan = monotonic_ms() + 3000;
-    log_event(&app, "nanoDNS CDN Optimizer Started");
-    if (app.config.notifications) platform_notify("nanoDNS CDN Optimizer Started");
+    log_event(&app, CDNROUTE_NAME " optimizer started");
+    if (app.config.notifications) platform_notify(CDNROUTE_NAME " optimizer started");
 
     pthread_t web, worker;
     if (pthread_create(&web, NULL, web_run, &app) != 0) {
@@ -146,7 +146,7 @@ static int run_service(const char *data)
     if (scheduled) pthread_join(worker, NULL);
     pthread_join(web, NULL);
     if (overlay_publish(&app)) log_event(&app, "Failed to clear overlay. Rules will expire.");
-    log_event(&app, "nanoDNS CDN Optimizer stopped.");
+    log_event(&app, CDNROUTE_NAME " optimizer stopped.");
     curl_global_cleanup();
     close(lock);
     return !scheduled || app.web_failed;

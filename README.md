@@ -1,4 +1,8 @@
-# nanoDNS for PS4/PS5
+# CDNRoute DNS for PS5
+
+CDNRoute DNS builds on nanoDNS and adds local Steam and GitHub CDN benchmarks, a Web UI, and embedded TLS trust roots. Load `dist/cdnroute-dns.elf`. It uses `/data/cdnroute-dns/` for all default runtime data.
+
+## nanoDNS base build
 
 **Repository:** https://github.com/drakmor/nanoDNS
 
@@ -29,7 +33,7 @@ stops on the first valid response within the configured timeout budget.
 
 ```sh
 export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
-make
+make basic
 ```
 
 PS4 build:
@@ -42,7 +46,7 @@ make -f Makefile.ps4
 ## Deploy
 
 ```sh
-make test PS5_HOST=<ps5-ip-or-hostname>
+"$PS5_PAYLOAD_SDK/bin/prospero-deploy" -h <ps5-ip-or-hostname> -p 9021 nanodns.elf
 ```
 
 PS4 deploy:
@@ -122,11 +126,11 @@ Entries in `[exceptions]` are also shell-style masks, one per line. If a query
 matches an exception, it is forwarded to upstream DNS and bypasses all local
 override rules.
 
-## nanoDNS CDN Optimizer for PS5
+## CDNRoute DNS configuration and deployment
 
-The enhanced PS5 build delivers one nanodns.elf with built-in Steam and GitHub CDN benchmarks, the Web UI, and a Mozilla CA bundle. Existing nanoDNS overrides and exceptions take precedence. GitHub coverage includes Raw, source archives, and public release assets.
+The enhanced PS5 build delivers one `cdnroute-dns.elf` with built-in Steam and GitHub CDN benchmarks, the Web UI, and a Mozilla CA bundle. Existing nanoDNS overrides and exceptions take precedence. GitHub coverage includes Raw, source archives, and public release assets.
 
-Run python3 scripts/build_network.py --sdk "$PS5_PAYLOAD_SDK" and make to build dist/nanodns.elf. The upstream-style build is available with make basic. Load the enhanced ELF via elfldr on TCP 9021 and open the management page at http://PS5_IP:8765. Find the local access token in /data/steam-cdn-optimizer/access-token.txt.
+Run python3 scripts/build_network.py --sdk "$PS5_PAYLOAD_SDK" and make to build `dist/cdnroute-dns.elf`. The upstream-style build is available with make basic. Load the enhanced ELF via elfldr on TCP 9021 and open the management page at http://PS5_IP:8765. DNS reads `/data/cdnroute-dns/dns.ini` and writes its log under the same directory. Find the local access token in `/data/cdnroute-dns/optimizer/access-token.txt`.
 
 - [中文安装、配置与恢复指南](README_CN.md)
 - [Test results](TEST_REPORT.md)

@@ -123,7 +123,7 @@ byId('settings').onsubmit = event => {
 document.querySelectorAll('[data-action]').forEach(button => {
   button.onclick = () => {
     const action = button.dataset.action;
-    if (action === 'shutdown' && !window.confirm('停止优化器并清除优选？nanoDNS 会继续提供 DNS 服务。')) return;
+    if (action === 'shutdown' && !window.confirm('停止优化器并清除优选？CDNRoute DNS 会继续提供 DNS 服务。')) return;
     run(action);
   };
 });

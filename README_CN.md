@@ -1,19 +1,19 @@
-# nanoDNS CDN Optimizer
+# CDNRoute DNS
 
-这是 nanoDNS 的 PS5 单文件改版，内置 Steam 和 GitHub CDN 发现、HTTPS 测速、IP 优选、Web 管理及 TLS 信任根。运行时只加载 `nanodns.elf`。
+CDNRoute DNS 源自 nanoDNS，是 PS5 单文件改版，内置 Steam 和 GitHub CDN 发现、HTTPS 测速、IP 优选、Web 管理及 TLS 信任根。运行时只加载 `cdnroute-dns.elf`。
 
 ## 安装与升级
 
-1. 下载 `nanodns-cdn.zip`，用 `SHA256SUMS` 校验并解压。发送包内的 `nanodns.elf` 即可，页面和 CA 都已内置。
-2. 如果主机已运行旧 nanoDNS 或上一版独立优化器，先停止它们。最简单的方式是移除旧自动加载项后重启，然后只加载此版 `nanodns.elf`。保留 `/data/nanodns/nanodns.ini` 和原有 DNS 设置。
-3. 确认 elfldr 已运行，将 `nanodns.elf` 发送到 PS5 的 TCP 9021。通过 PS5 Payload SDK 部署时可以运行：
+1. 下载 `cdnroute-dns.zip`，用 `SHA256SUMS` 校验并解压。发送包内的 `cdnroute-dns.elf` 即可，页面和 CA 都已内置。
+2. 如果主机已运行旧 nanoDNS 或上一版独立优化器，先停止它们。最简单的方式是移除旧自动加载项后重启，然后只加载此版 `cdnroute-dns.elf`。PS5 原有的环回 DNS 设置可以继续使用。新版会创建独立的 `/data/cdnroute-dns/dns.ini`。
+3. 确认 elfldr 已运行，将 `cdnroute-dns.elf` 发送到 PS5 的 TCP 9021。通过 PS5 Payload SDK 部署时可以运行：
 
    ~~~sh
-   "$PS5_PAYLOAD_SDK/bin/prospero-deploy" -h "$PS5_IP" -p 9021 dist/nanodns.elf
+   "$PS5_PAYLOAD_SDK/bin/prospero-deploy" -h "$PS5_IP" -p 9021 dist/cdnroute-dns.elf
    ~~~
 
 4. 如果 PS5 原本就使用 nanoDNS 的环回地址，沿用即可。首次使用 nanoDNS 时，先在 PS5 网络设置中确认解析请求会发给 nanoDNS（默认监听 `127.0.0.1` 和 `::1`）。改版不会自动改写 PS5 网络设置。
-5. 用有权限的文件管理器读取 `/data/steam-cdn-optimizer/access-token.txt`，从可信局域网打开 `http://PS5_IP:8765` 后输入令牌。令牌每次启动更新，文件权限为 `0600`。管理页使用 HTTP，端口 8765 应留在可信局域网内。
+5. 用有权限的文件管理器读取 `/data/cdnroute-dns/optimizer/access-token.txt`，从可信局域网打开 `http://PS5_IP:8765` 后输入令牌。令牌每次启动更新，文件权限为 `0600`。管理页使用 HTTP，端口 8765 应留在可信局域网内。
 
 ## 支持范围
 
@@ -36,7 +36,15 @@
 
 ## 配置与数据
 
-数据目录沿用 `/data/steam-cdn-optimizer/`。配置不存在时自动生成。旧版默认 CA 路径指向已不存在的文件时，会使用内置信任根。手工设置其他 CA 文件路径时，请提供该文件。
+所有默认运行数据位于 `/data/cdnroute-dns/`。配置缺失时自动生成。
+
+| 路径 | 用途 |
+| --- | --- |
+| `/data/cdnroute-dns/dns.ini` | DNS 监听地址、上游、PSN 覆盖与例外规则 |
+| `/data/cdnroute-dns/dns.log` | DNS 查询和转发日志 |
+| `/data/cdnroute-dns/optimizer/` | 测速配置、优选结果、历史、日志、备份和管理令牌 |
+
+如果想沿用原版 nanoDNS 的自定义规则，可在加载前将旧 `nanodns.ini` 复制为新版目录的 `dns.ini`。复制来的旧日志路径会回到新版默认日志文件。自定义日志可使用新版目录内的 `.log` 文件名。内置 CA 无需单独安装。
 
 | 字段 | 默认值 | 用途 |
 | --- | --- | --- |
@@ -69,6 +77,6 @@ python3 scripts/package.py
 (cd dist && sha256sum -c SHA256SUMS)
 ~~~
 
-Windows 可用 `scripts/build_ps5_windows.ps1`，配合 PS5 Payload SDK v0.50、CMake、Ninja 和 LLVM 21。GitHub Actions 会执行宿主机测试、ELF 验证和打包。`optimizer-v*` 标签用于发布。基础 PS5 nanoDNS 构建使用 `make basic`，PS4 构建继续使用 `Makefile.ps4`。
+Windows 可用 `scripts/build_ps5_windows.ps1`，配合 PS5 Payload SDK v0.50、CMake、Ninja 和 LLVM 21。GitHub Actions 会执行宿主机测试、ELF 验证和打包。`cdnroute-v*` 标签用于发布。基础 PS5 nanoDNS 构建使用 `make basic`，PS4 构建继续使用 `Makefile.ps4`。
 
 [测试报告](TEST_REPORT.md) · [第三方说明](THIRD_PARTY_NOTICES.md)
