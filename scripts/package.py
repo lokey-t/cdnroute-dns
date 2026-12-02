@@ -24,7 +24,7 @@ with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive
     for path in payloads:
         archive.write(path, path.name)
     archive.write(ca, "licenses/mozilla-ca-extract.pem")
-    for name in ("README.md", "README_CN.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "TEST_REPORT.md"):
+    for name in ("README.md", "README_CN.md", "RELEASE_NOTES.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "TEST_REPORT.md"):
         archive.write(ROOT / name, name)
     archive.write(ROOT / "third_party/cjson/LICENSE", "licenses/cJSON.txt")
     archive.write(DEPS / "curl-8.22.0/COPYING", "licenses/curl.txt")
