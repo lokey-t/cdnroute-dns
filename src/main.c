@@ -1,4 +1,5 @@
 #include "optimizer.h"
+#include "embedded_optimizer.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -7,6 +8,12 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+static App app = { .mutex = PTHREAD_MUTEX_INITIALIZER, .log_mutex = PTHREAD_MUTEX_INITIALIZER };
+#ifdef NANODNS_OPTIMIZER
+static pthread_t service;
+static bool attached, quiet_mode;
+static atomic_bool serving;
+#else
 static volatile sig_atomic_t quit;
 
 static void on_signal(int number)
@@ -14,6 +21,7 @@ static void on_signal(int number)
     (void)number;
     quit = 1;
 }
+#endif
 
 static void *scheduler(void *context)
 {
@@ -81,22 +89,10 @@ static int initialize_token(App *app)
     return atomic_write(path, app->token, 64);
 }
 
-int main(int argc, char **argv)
+static int run_service(const char *data)
 {
-    static App app = { .mutex = PTHREAD_MUTEX_INITIALIZER, .log_mutex = PTHREAD_MUTEX_INITIALIZER };
-    const char *data = DEFAULT_DATA;
-#ifndef OPT_PS5
-    if (argc == 2) data = argv[1];
-#else
-    (void)argc; (void)argv;
-#endif
     if (strlen(data) >= sizeof(app.data)) return 1;
     strcpy(app.data, data);
-    umask(0077);
-#ifdef OPT_PS5
-    /* The data folder can be browsed. Token and state files use mkstemp's 0600. */
-    umask(0022);
-#endif
     int lock = state_open(&app);
     if (lock < 0) {
         fprintf(stderr, "Data directory unavailable or an optimizer instance is already running: %s\n", strerror(errno));
@@ -107,18 +103,23 @@ int main(int argc, char **argv)
         close(lock);
         return 1;
     }
-    if (platform_start() || curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
+#ifndef NANODNS_OPTIMIZER
+    if (platform_start()) {
+        close(lock);
+        return 1;
+    }
+#else
+    if (quiet_mode) app.config.notifications = false;
+#endif
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
         log_event(&app, "Unable to initialize networking.");
         close(lock);
         return 1;
     }
-    signal(SIGINT, on_signal);
-    signal(SIGTERM, on_signal);
-    signal(SIGPIPE, SIG_IGN);
     strcpy(app.phase, "idle");
     app.next_scan = monotonic_ms() + 3000;
-    log_event(&app, "Steam CDN Optimizer Started");
-    if (app.config.notifications) platform_notify("Steam CDN Optimizer Started");
+    log_event(&app, "nanoDNS CDN Optimizer Started");
+    if (app.config.notifications) platform_notify("nanoDNS CDN Optimizer Started");
 
     pthread_t web, worker;
     if (pthread_create(&web, NULL, web_run, &app) != 0) {
@@ -127,17 +128,65 @@ int main(int argc, char **argv)
         return 1;
     }
     bool scheduled = pthread_create(&worker, NULL, scheduler, &app) == 0;
-    while (scheduled && !quit && !atomic_load(&app.stopping)) {
+#ifdef NANODNS_OPTIMIZER
+    atomic_store(&serving, scheduled);
+#endif
+    while (scheduled && !atomic_load(&app.stopping)) {
+#ifndef NANODNS_OPTIMIZER
+        if (quit) break;
+#endif
         struct timespec delay = { .tv_nsec = 200000000 };
         nanosleep(&delay, NULL);
     }
+#ifdef NANODNS_OPTIMIZER
+    atomic_store(&serving, false);
+#endif
     atomic_store(&app.stopping, true);
     atomic_store(&app.cancel, true);
     if (scheduled) pthread_join(worker, NULL);
     pthread_join(web, NULL);
     if (overlay_publish(&app)) log_event(&app, "Failed to clear overlay. Rules will expire.");
-    log_event(&app, "Steam CDN Optimizer stopped.");
+    log_event(&app, "nanoDNS CDN Optimizer stopped.");
     curl_global_cleanup();
     close(lock);
     return !scheduled || app.web_failed;
 }
+
+#ifdef NANODNS_OPTIMIZER
+static void *run_embedded(void *unused)
+{
+    (void)unused;
+    (void)run_service(DEFAULT_DATA);
+    return NULL;
+}
+
+bool optimizer_attach(bool quiet)
+{
+    quiet_mode = quiet;
+    signal(SIGPIPE, SIG_IGN);
+    attached = pthread_create(&service, NULL, run_embedded, NULL) == 0;
+    return attached;
+}
+
+void optimizer_detach(void)
+{
+    if (!attached) return;
+    atomic_store(&app.stopping, true);
+    atomic_store(&app.cancel, true);
+    pthread_join(service, NULL);
+}
+
+bool optimizer_address(const char *host, unsigned type, unsigned char *raw, unsigned *ttl)
+{
+    return atomic_load(&serving) && optimizer_rule_address(&app, host, type, raw, ttl);
+}
+#else
+int main(int argc, char **argv)
+{
+    umask(0077);
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+    signal(SIGPIPE, SIG_IGN);
+    return run_service(argc == 2 ? argv[1] : DEFAULT_DATA);
+}
+#endif

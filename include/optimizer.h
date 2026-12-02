@@ -26,12 +26,13 @@
 typedef struct {
     int workers, candidates, tcp_ms, http_ms, interval_s, cooldown_s;
     int sample_bytes, budget_bytes, web_port, health_s;
-    bool automatic, ipv6, notifications, overlay;
+    bool automatic, ipv6, notifications, overlay, steam, github;
     char web_bind[IP_SIZE];
     char dns[MAX_RESOLVERS][IP_SIZE];
     int dns_count;
     char path[192];
     char ca[512];
+    char github_release_path[4096];
     int cells[8], cell_count;
 } Config;
 
@@ -72,6 +73,7 @@ typedef struct {
 
 bool valid_host(const char *host);
 bool cdn_host(const char *host);
+bool cdn_enabled(const Config *cfg, const char *host);
 bool public_address(int family, const void *raw);
 const char *region_for(const char *host);
 int64_t monotonic_ms(void);
@@ -100,6 +102,8 @@ CURL *http_open(const Config *cfg, const char *url, const char *host, const char
                 struct curl_slist **resolve, const atomic_bool *cancel);
 cJSON *fetch_directory(const Config *cfg, int cell, const atomic_bool *cancel);
 int directory_hosts(const cJSON *root, char (*hosts)[HOST_SIZE], int capacity);
+const char *github_asset_path(const char *url);
+void github_resolve_asset(Config *cfg, const atomic_bool *cancel);
 int discover(const Config *cfg, Node *nodes, const atomic_bool *cancel);
 bool probe_endpoint(const Config *cfg, const Node *node, unsigned port, size_t bytes,
                     bool screening, const atomic_bool *cancel, Trial *out);
@@ -111,6 +115,8 @@ bool choose_group(Group *out, const Group *old, const Node *nodes, int count,
                   int64_t now, int cooldown);
 cJSON *node_json(const Node *node);
 int overlay_publish(App *app);
+bool optimizer_rule_address(App *app, const char *host, unsigned type,
+                            unsigned char *raw, unsigned *ttl);
 void persist_results(App *app);
 void optimizer_scan(App *app, const Config *cfg);
 typedef bool (*NodeProbe)(const Config *, const Node *, size_t, bool, const atomic_bool *, Trial *);

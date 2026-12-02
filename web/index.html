@@ -2,11 +2,11 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Steam CDN Optimizer</title>
+<title>nanoDNS CDN Optimizer</title>
 <link rel="stylesheet" href="/app.css">
 <script defer src="/app.js"></script>
 <header>
-  <div><h1>Steam CDN Optimizer</h1><p>PS5 · SteamPipe</p></div>
+  <div><h1>nanoDNS CDN Optimizer</h1><p>PS5 · Steam / GitHub</p></div>
   <span id="phase" role="status">等待连接</span>
 </header>
 <main>
@@ -21,11 +21,13 @@
       <button data-action="start" class="primary">开始测速</button>
       <button data-action="stop">暂停测速</button>
       <button data-action="restore" class="caution">恢复原 DNS</button>
-      <button data-action="shutdown">安全退出</button>
+      <button data-action="shutdown">停止优化器</button>
     </div>
     <form id="settings">
       <label><input id="automatic" type="checkbox"> 自动复测</label>
       <label><input id="overlay" type="checkbox"> 发布 DNS 优选</label>
+      <label><input id="steam" type="checkbox"> Steam</label>
+      <label><input id="github" type="checkbox"> GitHub</label>
       <label>间隔（分钟） <input id="interval" type="number" min="1" max="1440" required></label>
       <button>保存</button>
     </form>

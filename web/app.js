@@ -26,12 +26,14 @@ async function api(path, data) {
 }
 
 function render(status, settings) {
-  byId('phase').textContent = status.publish_error ? 'DNS 写入失败' :
+  byId('phase').textContent = status.publish_error ? '规则记录保存失败' :
     status.paused ? '测速已暂停' : status.network_busy && status.phase === 'idle' ?
       '网络繁忙，延迟自动测速' : phases[status.phase] || status.phase;
   if (settings) {
     byId('automatic').checked = status.automatic;
     byId('overlay').checked = status.overlay;
+    byId('steam').checked = status.steam;
+    byId('github').checked = status.github;
     byId('interval').value = status.interval_s / 60;
   }
   const active = byId('active');
@@ -41,7 +43,7 @@ function render(status, settings) {
   else for (const node of status.active) {
     const card = document.createElement('div');
     card.className = 'card';
-    card.append(text('b', node.host), text('span', node.ip + ' · ' +
+    card.append(text('b', node.provider + ' · ' + node.host), text('span', node.ip + ' · ' +
       (node.region === 'Unknown' ? '未知' : node.region) + ' · ' + node.mbps.toFixed(2) + ' MB/s' +
       (node.manual ? ' · 手动' : '')));
     active.append(card);
@@ -50,7 +52,7 @@ function render(status, settings) {
   const rows = status.nodes.sort((a, b) => b.score - a.score).map(node => {
     const row = document.createElement('tr');
     const rate = node.attempts ? (node.success_rate * 100).toFixed(0) + '%' : '—';
-    const values = [node.host, node.ip, node.region === 'Unknown' ? '未知' : node.region,
+    const values = [node.provider + ' · ' + node.host, node.ip, node.region === 'Unknown' ? '未知' : node.region,
       ...[node.mbps, node.tcp_ms, node.tls_ms, node.ttfb_ms, node.http_ms].map(x => x ? x.toFixed(1) : '—'),
       rate, node.score ? node.score.toFixed(1) : node.error ? '— (' + node.error + ')' : '—'];
     for (const value of values) row.append(text('td', value));
@@ -116,12 +118,12 @@ byId('auth').onsubmit = event => {
 byId('settings').onsubmit = event => {
   event.preventDefault();
   run('config', { automatic: byId('automatic').checked, overlay: byId('overlay').checked,
-    interval_s: Math.round(Number(byId('interval').value) * 60) });
+    steam: byId('steam').checked, github: byId('github').checked, interval_s: Math.round(Number(byId('interval').value) * 60) });
 };
 document.querySelectorAll('[data-action]').forEach(button => {
   button.onclick = () => {
     const action = button.dataset.action;
-    if (action === 'shutdown' && !window.confirm('退出优化器并清除当前 DNS 优选？')) return;
+    if (action === 'shutdown' && !window.confirm('停止优化器并清除优选？nanoDNS 会继续提供 DNS 服务。')) return;
     run(action);
   };
 });

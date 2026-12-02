@@ -1,10 +1,35 @@
 #include "optimizer.h"
+#include "cdn_policy.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+bool optimizer_rule_address(App *app, const char *host, unsigned type,
+                            unsigned char *raw, unsigned *ttl)
+{
+    if ((type != 1 && type != 28) || (!steam_cdn_domain(host) && !github_cdn_domain(host)) ||
+        pthread_mutex_trylock(&app->mutex) != 0) return false;
+    int family = type == 1 ? AF_INET : AF_INET6;
+    int64_t now = unix_s();
+    bool found = false;
+    if (now > 1600000000 && app->config.overlay && cdn_enabled(&app->config, host) &&
+        !atomic_load(&app->stopping)) {
+        for (int i = 0; i < app->group_count; ++i) {
+            const Group *g = &app->groups[i];
+            if (!g->count || g->unavailable || g->family != family ||
+                g->expires <= now || strcmp(g->host, host)) continue;
+            found = inet_pton(family, g->nodes[g->selected].ip, raw) == 1 &&
+                    public_address(family, raw);
+            if (found) *ttl = g->expires - now < 15 ? (unsigned)(g->expires - now) : 15;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&app->mutex);
+    return found;
+}
 
 int overlay_publish(App *app)
 {
@@ -19,7 +44,7 @@ int overlay_publish(App *app)
     if (app->config.overlay && !atomic_load(&app->stopping) && now > 1600000000) {
         for (int i = 0; i < app->group_count; ++i) {
             const Group *g = &app->groups[i];
-            if (g->unavailable || !g->count) continue;
+            if (g->unavailable || !g->count || !cdn_enabled(&app->config, g->host)) continue;
             const Node *n = &g->nodes[g->selected];
             if (g->expires <= now) continue;
             int length = snprintf(rules + used, cap - used, "%lld %s %s\n",
@@ -95,9 +120,11 @@ void optimizer_scan(App *app, const Config *cfg)
         log_event(app, "Could not allocate scan results.");
         return;
     }
-    log_event(app, "Discovering Steam CDN servers.");
-    if (cfg->notifications) platform_notify("Discovering Steam CDN Servers");
-    int count = discover(cfg, nodes, &app->cancel);
+    log_event(app, "Discovering Steam and GitHub CDN servers.");
+    if (cfg->notifications) platform_notify("Discovering CDN Servers");
+    Config targets = *cfg;
+    github_resolve_asset(&targets, &app->cancel);
+    int count = discover(&targets, nodes, &app->cancel);
     if (count < 0 || atomic_load(&app->cancel)) goto done;
     pthread_mutex_lock(&app->mutex);
     strcpy(app->phase, "benchmarking");
@@ -108,7 +135,7 @@ void optimizer_scan(App *app, const Config *cfg)
         snprintf(message, sizeof(message), "Testing %d CDN Nodes", count);
         platform_notify(message);
     }
-    benchmark(cfg, nodes, count, &app->cancel);
+    benchmark(&targets, nodes, count, &app->cancel);
 
     pthread_mutex_lock(&app->mutex);
     if (!atomic_load(&app->cancel) && !atomic_load(&app->stopping)) {
@@ -175,6 +202,8 @@ done:
 
 void optimizer_health(App *app, const Config *cfg, NodeProbe measure)
 {
+    Config github_targets = *cfg;
+    bool resolved_asset = false;
     for (int check = 0; check < 4 && !atomic_load(&app->cancel); ++check) {
         pthread_mutex_lock(&app->mutex);
         if (check >= app->group_count || app->paused || !app->config.overlay) {
@@ -184,15 +213,23 @@ void optimizer_health(App *app, const Config *cfg, NodeProbe measure)
         int index = app->health_cursor++ % app->group_count;
         Group saved = app->groups[index];
         pthread_mutex_unlock(&app->mutex);
+        if (!cdn_enabled(cfg, saved.host)) continue;
+        const Config *target = cfg;
+        if (!strcmp(saved.host, GITHUB_RELEASE)) {
+            if (!resolved_asset) github_resolve_asset(&github_targets, &app->cancel);
+            resolved_asset = true;
+            if (!github_targets.github_release_path[0]) continue;
+            target = &github_targets;
+        }
         Trial trial;
         size_t bytes = 65536;
         int chosen = saved.selected;
-        bool usable = measure(cfg, &saved.nodes[chosen], bytes, false, &app->cancel, &trial);
+        bool usable = measure(target, &saved.nodes[chosen], bytes, false, &app->cancel, &trial);
         double health_rate = usable ? trial.rate : 0;
         if (!usable) {
             for (int i = 0; i < saved.count && !atomic_load(&app->cancel); ++i) {
                 if (i == chosen) continue;
-                if (measure(cfg, &saved.nodes[i], bytes, false, &app->cancel, &trial)) {
+                if (measure(target, &saved.nodes[i], bytes, false, &app->cancel, &trial)) {
                     usable = true;
                     chosen = i;
                     health_rate = trial.rate;

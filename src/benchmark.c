@@ -1,4 +1,5 @@
 #include "optimizer.h"
+#include "cdn_policy.h"
 
 #include <errno.h>
 #include <math.h>
@@ -15,6 +16,7 @@ typedef struct {
     bool tcp_timeout;
     CURL *curl;
     const char *sha;
+    bool github, raw;
     const atomic_bool *cancel;
 } Transfer;
 
@@ -59,7 +61,10 @@ static size_t headers(char *line, size_t size, size_t count, void *arg)
     if (n >= 5 && !memcmp(line, "HTTP/", 5)) {
         t->range_ok = t->type_ok = t->sha_ok = t->sha_seen = false;
     } else if (header_value(line, n, "Content-Type", &value, &len)) {
-        const char *allowed[] = { "application/x-steam-chunk", "application/octet-stream" };
+        const char *allowed[] = { "application/octet-stream",
+                                  t->github ? "application/zip" : "application/x-steam-chunk" };
+        if (t->raw && len >= 10 && !strncasecmp(value, "text/plain", 10) &&
+            (len == 10 || value[10] == ';')) t->type_ok = true;
         for (size_t i = 0; i < sizeof(allowed) / sizeof(*allowed); ++i)
             if (strlen(allowed[i]) == len && !strncasecmp(value, allowed[i], len)) t->type_ok = true;
     } else if (header_value(line, n, "Content-Range", &value, &len) && len < 80) {
@@ -69,7 +74,7 @@ static size_t headers(char *line, size_t size, size_t count, void *arg)
         field[len] = 0;
         t->range_ok = sscanf(field, "bytes 0-%llu/%llu%c", &last, &total, &tail) == 2 &&
                       last < total && last == t->cap - 1;
-    } else if (header_value(line, n, "x-content-sha", &value, &len)) {
+    } else if (t->sha && header_value(line, n, "x-content-sha", &value, &len)) {
         t->sha_seen = true;
         t->sha_ok = len == 40 && !strncasecmp(value, t->sha, 40);
     }
@@ -95,15 +100,25 @@ bool probe_endpoint(const Config *cfg, const Node *node, unsigned port, size_t b
         0xDB, 0xBC, 0x08, 0xC6, 0x3F, 0x0A, 0xBC, 0x0A,
         0x17, 0x55, 0x1D, 0x9A, 0x20, 0xD5, 0xF0, 0xC4
     };
-    const char *sha = strrchr(cfg->path, '/') + 1;
-    char url[HOST_SIZE + sizeof(cfg->path) + 20], range[36];
-    snprintf(url, sizeof(url), "https://%s:%u%s", node->host, port, cfg->path);
+    bool github = github_cdn_domain(node->host);
+    bool raw = !strcmp(node->host, GITHUB_RAW);
+    const char *path = cfg->path;
+    if (raw) path = "/unicode-org/unicodetools/013a5971c6dd7b2129a4048a58a0db38d289f2dd/"
+                    "unicodetools/data/ucd/16.0.0/UnicodeData.txt";
+    if (!strcmp(node->host, GITHUB_ARCHIVE))
+        path = "/ps5-payload-dev/sdk/zip/4122b714c7e7a9449d403812b9d640bf7a55af3f";
+    else if (!strcmp(node->host, GITHUB_RELEASE)) path = cfg->github_release_path;
+    memset(out, 0, sizeof(*out));
+    if (!path[0]) { out->error = CURLE_URL_MALFORMAT; return false; }
+    const char *sha = github ? NULL : strrchr(path, '/') + 1;
+    char url[HOST_SIZE + sizeof(cfg->github_release_path) + 20], range[36];
+    snprintf(url, sizeof(url), "https://%s:%u%s", node->host, port, path);
     snprintf(range, sizeof(range), "0-%zu", bytes - 1);
     struct curl_slist *resolve;
     CURL *curl = http_open(cfg, url, node->host, node->ip, port, &resolve, cancel);
-    memset(out, 0, sizeof(*out));
     if (!curl) { out->error = CURLE_FAILED_INIT; return false; }
-    Transfer t = { .cap = bytes, .curl = curl, .cancel = cancel, .tcp_ms = cfg->tcp_ms, .sha = sha };
+    Transfer t = { .cap = bytes, .curl = curl, .cancel = cancel, .tcp_ms = cfg->tcp_ms,
+                   .sha = sha, .github = github, .raw = raw };
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, probe_progress);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &t);
     curl_easy_setopt(curl, CURLOPT_RANGE, range);
@@ -120,8 +135,10 @@ bool probe_endpoint(const Config *cfg, const Node *node, unsigned port, size_t b
     curl_easy_getinfo(curl, CURLINFO_APPCONNECT_TIME_T, &tls);
     curl_easy_getinfo(curl, CURLINFO_STARTTRANSFER_TIME_T, &start);
     curl_easy_getinfo(curl, CURLINFO_TOTAL_TIME_T, &end);
-    bool known = !strcmp(sha, "664e2e318c697aa4f47e4bf517c0b9d682fb43d8");
-    bool correct_body = known ? !memcmp(default_prefix, t.prefix, sizeof(default_prefix)) : t.sha_ok;
+    bool known = sha && !strcmp(sha, "664e2e318c697aa4f47e4bf517c0b9d682fb43d8");
+    bool correct_body = raw ? !memcmp(t.prefix, "0000;<control>;C", 16) :
+                        github ? !memcmp(t.prefix, "PK\x03\x04", 4) :
+                        known ? !memcmp(default_prefix, t.prefix, sizeof(default_prefix)) : t.sha_ok;
     bool success = !t.tcp_timeout && tcp <= (curl_off_t)cfg->tcp_ms * 1000 &&
                    (rc == CURLE_OK || (rc == CURLE_WRITE_ERROR && t.cutoff && status == 200)) &&
                    (status == 200 || (status == 206 && t.range_ok)) &&

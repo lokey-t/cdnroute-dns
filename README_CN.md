@@ -1,71 +1,74 @@
-# PS5 Steam CDN Optimizer
+# nanoDNS CDN Optimizer
 
-这是 nanoDNS 的 PS5 功能分支。优化器在主机内完成 SteamPipe 节点发现、HTTPS 测速、IP 优选和复测。nanoDNS 在已有覆盖与例外规则之后使用同域名的新鲜结果。
+这是 nanoDNS 的 PS5 单文件改版，内置 Steam 和 GitHub CDN 发现、HTTPS 测速、IP 优选、Web 管理及 TLS 信任根。运行时只加载 `nanodns.elf`。
 
-## 安装
+## 安装与升级
 
-1. 用 `SHA256SUMS` 核对 `steam-cdn-optimizer.zip`，然后解压。包内包含 `nanodns.elf`、`steam-cdn-optimizer.elf` 和 `cacert.pem`。
-2. 在 PS5 上创建 `/data/steam-cdn-optimizer/`，将 `cacert.pem` 传到该目录。保留 PS5 当前 DNS 设置和 `/data/nanodns/nanodns.ini`。如果 PS5 已使用 nanoDNS 的环回地址（通常为 `127.0.0.1`），沿用即可。其余环境可按 nanoDNS 的上游说明部署，或者使用独立测速功能。
-3. 使用现有加载器启用 elfldr。如果旧版 nanoDNS 正在监听 53，重启后停用旧版 nanoDNS 自动加载项，再加载本分支的 `nanodns.elf`。每次引导只加载一个 nanoDNS 实例。
-4. 通过 ELF 发送器将 `steam-cdn-optimizer.elf` 发到 PS5 TCP 9021。也可以从安装了 SDK 的终端发送两个文件。
+1. 下载 `nanodns-cdn.zip`，用 `SHA256SUMS` 校验并解压。发送包内的 `nanodns.elf` 即可，页面和 CA 都已内置。
+2. 如果主机已运行旧 nanoDNS 或上一版独立优化器，先停止它们。最简单的方式是移除旧自动加载项后重启，然后只加载此版 `nanodns.elf`。保留 `/data/nanodns/nanodns.ini` 和原有 DNS 设置。
+3. 确认 elfldr 已运行，将 `nanodns.elf` 发送到 PS5 的 TCP 9021。通过 PS5 Payload SDK 部署时可以运行：
 
    ~~~sh
    "$PS5_PAYLOAD_SDK/bin/prospero-deploy" -h "$PS5_IP" -p 9021 dist/nanodns.elf
-   "$PS5_PAYLOAD_SDK/bin/prospero-deploy" -h "$PS5_IP" -p 9021 dist/steam-cdn-optimizer.elf
    ~~~
 
-5. 用有权限的 PS5 文件管理器读取 `/data/steam-cdn-optimizer/access-token.txt`，然后在同一可信局域网的浏览器打开 `http://PS5_IP:8765` 并粘贴令牌。每次加载会生成新令牌，文件权限为 `0600`。管理服务使用 HTTP，请勿将 8765 转发到互联网。
-6. 首轮测速结束后，在「已选节点」查看各域名的结果。Playden 通过该 PS5 使用 nanoDNS 且重新解析相同 CDN 域名时即可收到优选地址。Playden 0.12 自带「下载服务器」选项负责选择 CDN 域名。选择 `Fastest` 时，它还会用实际游戏分块比较下载源。
+4. 如果 PS5 原本就使用 nanoDNS 的环回地址，沿用即可。首次使用 nanoDNS 时，先在 PS5 网络设置中确认解析请求会发给 nanoDNS（默认监听 `127.0.0.1` 和 `::1`）。改版不会自动改写 PS5 网络设置。
+5. 用有权限的文件管理器读取 `/data/steam-cdn-optimizer/access-token.txt`，从可信局域网打开 `http://PS5_IP:8765` 后输入令牌。令牌每次启动更新，文件权限为 `0600`。管理页使用 HTTP，端口 8765 应留在可信局域网内。
 
-## 运行与恢复
+## 支持范围
 
-- 「恢复原 DNS」会持久关闭优选覆盖，并清空优化器的 `active.rules`。nanoDNS 随后的查询按原 INI 和上游处理。覆盖 TTL 最长 15 秒，客户端自己的解析缓存可能保留更久。
-- 「安全退出」会停止测速、关闭 Web 服务并清除优选规则。异常退出后，已写入的规则在租约到期时失效。请保持 PS5 系统时钟准确。
-- 「暂停测速」取消当前测速并暂停自动测速与健康检查。「开始测速」解除暂停并请求一轮测试。关闭自动复测后仍可手动测试。
-- 自动测速采样活跃接口的接收字节数。高于约 256 KiB/s 时延后自动测速和健康检查 15 秒。这是整机流量指标，依赖固件返回接口计数。对测速开始后的新下载，可用 Web 手动暂停。
-- 覆盖优先级低于 nanoDNS 的既有覆盖和例外，只用于已验证的 Steam 内容 CDN 域名及地址族。原有 PSN 规则及登录域名继续走原有逻辑。
+| 服务 | 使用的测速资源与覆盖范围 |
+| --- | --- |
+| Steam | Valve SteamPipe 目录发现的 SteamCache 和 HTTPS CDN，以及已知供应商域名。使用无登录要求的公开 SteamPipe 分块测量真实下载 |
+| GitHub Raw | `raw.githubusercontent.com` 的固定版本 UnicodeData 文件 |
+| GitHub 源码归档 | `codeload.github.com` 的固定 PS5 SDK 源码 ZIP |
+| GitHub Release | 通过公开 PS5 SDK Release 动态获取重定向，在 `release-assets.githubusercontent.com` 测量下载 |
 
-## 配置
+每条覆盖绑定到通过验证的原始域名和地址族。保持 HTTP Host、TLS SNI、证书检查与内容检查。GitHub 网页、API 和登录相关域名使用原有解析。Playden 和主机上的其他应用必须查询此次测试匹配的域名，并使用 nanoDNS，才能收到优选地址。已有连接与应用缓存需等到重新解析才会更新。
 
-缺少 `config.json` 时自动生成。Web 更新前写 `backup/config.previous.json`。损坏的普通配置会备份到 `backup/config.invalid.json`，然后生成禁用覆盖的默认配置。手工编辑时请先停止优化器。
+## 管理与恢复
+
+- 在 8765 页面查看每个服务的排名、速度、延迟、TLS 时间、成功率、历史与日志。Steam 和 GitHub 可分别禁用。
+- 「恢复原 DNS」关闭覆盖并清除优化规则。nanoDNS 此后按原有 INI 和上游处理。原有覆盖规则和例外始终优先，包含已有 PSN 屏蔽规则。已缓存的回答可能要等 TTL 或应用缓存到期。
+- 「停止优化器」关闭优化服务与管理页，nanoDNS 继续提供常规 DNS。重新加载改版后可再次使用管理页。
+- 「暂停测速」取消当前测速和定时健康检查，「开始测速」立即请求一轮。默认启动并定期测速。
+- 自动测速在活跃接口接收速率高于约 256 KiB/s 时延后 15 秒。是否能读取流量计数取决于固件。手动测速可用页面暂停。
+
+## 配置与数据
+
+数据目录沿用 `/data/steam-cdn-optimizer/`。配置不存在时自动生成。旧版默认 CA 路径指向已不存在的文件时，会使用内置信任根。手工设置其他 CA 文件路径时，请提供该文件。
 
 | 字段 | 默认值 | 用途 |
 | --- | --- | --- |
-| `workers`、`candidates` | `8`、`64` | 工作线程数与域名/IP 对上限 |
+| `steam`、`github`、`overlay` | `true` | 启用 Steam、GitHub、发布优选地址 |
+| `workers`、`candidates` | `8`、`64` | 工作线程数与候选域名/IP 对上限 |
 | `tcp_ms`、`http_ms` | `3000`、`10000` | 连接预算与单次请求总预算 |
-| `sample_bytes`、`budget_bytes` | `524288`、`67108864` | 单次样本大小与每轮样本总预算 |
-| `interval_s`、`health_s`、`cooldown_s` | `1800`、`60`、`300` | 自动复测、健康检查与主动切换间隔 |
-| `upstream_dns` | `["1.1.1.1","8.8.8.8"]` | 优化器发现专用的数字 DNS 地址 |
-| `cell_ids` | `[9,33,32,8,35,34,0]` | 查询台湾、香港、日本、韩国、新加坡、泰国和默认区域。Valve 可能返回其他地区的节点 |
-| `automatic`、`overlay`、`notifications` | `true` | 自动复测、发布规则、通知 |
-| `ipv6` | `false` | 可选 AAAA 发现、测速和覆盖 |
-| `web_bind`、`web_port` | `"0.0.0.0"`、`8765` | 管理服务地址和端口 |
-| `ca_file` | `/data/steam-cdn-optimizer/cacert.pem` | HTTPS 信任根 |
-| `sample_path` | `/depot/228983/chunk/664e2e318c697aa4f47e4bf517c0b9d682fb43d8` | 可替换为公开、足够长且返回匹配 `x-content-sha` 的 SteamPipe 分块 |
+| `sample_bytes`、`budget_bytes` | `524288`、`67108864` | 单次样本大小与每轮应用层样本预算 |
+| `interval_s`、`health_s`、`cooldown_s` | `1800`、`60`、`300` | 定时复测、健康检查与主动切换间隔 |
+| `upstream_dns` | `["1.1.1.1","8.8.8.8"]` | 发现专用数字 DNS 地址。PS5 和 nanoDNS 原有上游配置独立保留 |
+| `cell_ids` | `[9,33,32,8,35,34,0]` | SteamPipe 亚洲区域优先与默认区域查询 |
+| `automatic`、`notifications` | `true` | 自动复测、通知。nanoDNS 的安静模式优先 |
+| `ipv6` | `false` | 可选候选 AAAA 查询、测速和覆盖 |
+| `web_bind`、`web_port` | `"0.0.0.0"`、`8765` | Web 管理绑定地址和端口 |
+| `ca_file` | 空字符串 | 使用内置的 Mozilla CA 包，可指定自定义文件 |
+| `sample_path` | `/depot/228983/chunk/664e2e318c697aa4f47e4bf517c0b9d682fb43d8` | SteamPipe 样本，独立于 GitHub 样本 |
 
-`servers.json` 和 `best_ips.json` 记录最近一轮候选、各组排名和当前索引。`history.json` 保留最近 32 轮。`optimizer.log` 在约 128 KiB 时轮转。`backup/active.previous.rules` 保存上一次非空覆盖。Web 静态文件嵌入 ELF。样本预算针对应用层下载内容，实际网络流量还包括请求头、TLS、传输开销及中止前已进入缓冲区的数据。
+`active.rules` 是部分运行状态的诊断快照。实际 DNS 查询直接读取进程中经过校验的选择。`servers.json`、`best_ips.json`、`history.json` 和 `optimizer.log` 用于诊断。`history.json` 保留 32 轮，日志约 128 KiB 轮转。`backup/` 保留配置与规则快照。
 
-## 实现与适用范围
+## 构建与验证
 
-- 从 Valve 的 `GetServersForSteamPipe` 获取候选主机，使用 `vhost` 作为实际内容域名。多个上游独立查 A/AAAA，去重并过滤非公网地址。优先选择目录中带可识别亚洲机房代码的节点。缓存机房代码表示推断地区，供应商的 Anycast 节点通常显示未知。
-- 初筛后进行 3 次较大样本下载。固定目标 IP 时，libcurl 保留 Host、SNI 和完整证书校验。样本须满足响应类型、长度及摘要头或已验证的固定前缀。
-- 在同域名、同地址族内归一化，综合下载速度 60%、成功率 20%、TTFB 10%、稳定性 10%。每组保留至多 5 个。主动切换要求提高至少 5 分且经过冷却期。健康检查失败时尝试同组备用，全部失效时停止发布该组覆盖。
-- DNS 更新要等应用重新解析才影响新连接。同一域名只有一个实测 IP 时，故障后会回到普通 DNS。样本验证 CDN 的通用内容服务能力，实际游戏下载表现需用真实 PS5 验证。
-
-## 构建
-
-在 Linux 安装 LLVM/Clang/LLD 18、CMake、Ninja、Make、libcurl 开发包、OpenSSL 和 Python 3。GitHub Actions 固定使用 PS5 Payload SDK v0.50。
+在 Linux 安装 LLVM/Clang/LLD 18、Make、CMake、Ninja、Python 3、OpenSSL 和 libcurl 开发包，安装 PS5 Payload SDK v0.50。运行：
 
 ~~~sh
 export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
 export LLVM_CONFIG=llvm-config-18
 make -f optimizer.mk host-test
 python3 scripts/build_network.py --sdk "$PS5_PAYLOAD_SDK"
-make optimizer
 make
-cp nanodns.elf dist/
 python3 scripts/package.py
 (cd dist && sha256sum -c SHA256SUMS)
 ~~~
 
-构建时使用 Playden 的 curl/Mbed TLS 移植补丁。运行时依赖和许可见 [第三方说明](THIRD_PARTY_NOTICES.md)，验证范围见 [测试报告](TEST_REPORT.md)。
+Windows 可用 `scripts/build_ps5_windows.ps1`，配合 PS5 Payload SDK v0.50、CMake、Ninja 和 LLVM 21。GitHub Actions 会执行宿主机测试、ELF 验证和打包。`optimizer-v*` 标签用于发布。基础 PS5 nanoDNS 构建使用 `make basic`，PS4 构建继续使用 `Makefile.ps4`。
+
+[测试报告](TEST_REPORT.md) · [第三方说明](THIRD_PARTY_NOTICES.md)

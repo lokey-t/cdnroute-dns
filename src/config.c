@@ -23,7 +23,8 @@ static const struct { const char *name; size_t offset; int min, max, value; } nu
 
 static const struct { const char *name; size_t offset; bool value; } flags[] = {
 #define BOOL(field, value) {#field, offsetof(Config, field), value}
-    BOOL(automatic, true), BOOL(ipv6, false), BOOL(notifications, true), BOOL(overlay, true)
+    BOOL(automatic, true), BOOL(ipv6, false), BOOL(notifications, true), BOOL(overlay, true),
+    BOOL(steam, true), BOOL(github, true)
 #undef BOOL
 };
 
@@ -55,9 +56,6 @@ void config_defaults(Config *cfg)
     memcpy(cfg->cells, cells, sizeof(cells));
     cfg->cell_count = (int)(sizeof(cells) / sizeof(*cells));
     strcpy(cfg->path, SAMPLE_PATH);
-#ifdef OPT_PS5
-    strcpy(cfg->ca, DEFAULT_DATA "/cacert.pem");
-#endif
 }
 
 static bool get_text(const cJSON *obj, const char *key, char *dst, size_t cap)
@@ -91,7 +89,7 @@ static bool config_parse(const cJSON *obj, Config *cfg)
         !get_text(obj, "sample_path", cfg->path, sizeof(cfg->path)) || !valid_sample_path(cfg->path) ||
         !get_text(obj, "ca_file", cfg->ca, sizeof(cfg->ca))) return false;
 #ifdef OPT_PS5
-    if (cfg->ca[0] != '/') return false;
+    if (cfg->ca[0] && cfg->ca[0] != '/') return false;
 #endif
     const cJSON *dns = cJSON_GetObjectItemCaseSensitive(obj, "upstream_dns");
     if (dns) {

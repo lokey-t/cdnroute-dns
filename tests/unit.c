@@ -7,8 +7,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#define STEAM_RULE_PATH "active.rules"
-#include "nanodns_steam.h"
+#include "embedded_optimizer.h"
+#include "cdn_policy.h"
 
 static void test_directory(void)
 {
@@ -130,24 +130,36 @@ static void test_state(void)
     assert(overlay_publish(&app) == 0);
     unsigned char ip[16];
     unsigned ttl;
-    assert(steam_rule_lookup(host, 1, ip, &ttl) && ip[0] == 1 && ttl == 15);
-    assert(!steam_rule_lookup("www.playstation.net", 1, ip, &ttl));
-    assert(!steam_rule_lookup(host, 28, ip, &ttl));
-    assert(!steam_rule_lookup(host, 255, ip, &ttl));
+    assert(optimizer_rule_address(&app, host, 1, ip, &ttl) && ip[0] == 1 && ttl == 15);
+    assert(!optimizer_rule_address(&app, "www.playstation.net", 1, ip, &ttl));
+    assert(!optimizer_rule_address(&app, host, 28, ip, &ttl));
+    assert(!optimizer_rule_address(&app, host, 255, ip, &ttl));
     g->nodes[1] = node("8.8.8.8", 10, 15);
     g->count = 2;
     available_ip = "8.8.8.8";
     optimizer_health(&app, &app.config, health_probe);
-    assert(g->selected == 1 && steam_rule_lookup(host, 1, ip, &ttl) && ip[0] == 8);
+    assert(g->selected == 1 && optimizer_rule_address(&app, host, 1, ip, &ttl) && ip[0] == 8);
     available_ip = NULL;
     optimizer_health(&app, &app.config, health_probe);
-    assert(g->unavailable && !steam_rule_lookup(host, 1, ip, &ttl));
+    assert(g->unavailable && !optimizer_rule_address(&app, host, 1, ip, &ttl));
     available_ip = "1.1.1.1";
     optimizer_health(&app, &app.config, health_probe);
-    assert(!g->unavailable && steam_rule_lookup(host, 1, ip, &ttl) && ip[0] == 1);
+    assert(!g->unavailable && optimizer_rule_address(&app, host, 1, ip, &ttl) && ip[0] == 1);
     g->expires = unix_s() - 1;
-    assert(overlay_publish(&app) == 0 && !steam_rule_lookup(host, 1, ip, &ttl));
+    assert(overlay_publish(&app) == 0 && !optimizer_rule_address(&app, host, 1, ip, &ttl));
     assert(access("backup/active.previous.rules", R_OK) == 0);
+    strcpy(g->host, GITHUB_ARCHIVE);
+    strcpy(g->nodes[g->selected].host, GITHUB_ARCHIVE);
+    g->expires = unix_s() + 100;
+    assert(optimizer_rule_address(&app, GITHUB_ARCHIVE, 1, ip, &ttl));
+    assert(!optimizer_rule_address(&app, "api.github.com", 1, ip, &ttl));
+    assert(!optimizer_rule_address(&app, "github.com", 1, ip, &ttl));
+    app.config.github = false;
+    assert(!optimizer_rule_address(&app, GITHUB_ARCHIVE, 1, ip, &ttl));
+    assert(github_asset_path("https://release-assets.githubusercontent.com/github-production-release-asset/test?sig=x"));
+    assert(!github_asset_path("https://release-assets.githubusercontent.com.evil.test/github-production-release-asset/test"));
+    assert(!github_asset_path("http://release-assets.githubusercontent.com/github-production-release-asset/test"));
+    assert(!github_asset_path("https://release-assets.githubusercontent.com:443/github-production-release-asset/test"));
     assert(atomic_write("config.json", "{broken", 7) == 0);
     assert(config_load(&app) == 0 && !app.config.overlay && app.config.interval_s == 1800);
     assert(access("backup/config.invalid.json", R_OK) == 0);
@@ -177,6 +189,13 @@ static void *parallel_probe(void *data)
     strcpy(n.host, "wrong.example");
     assert(!probe_endpoint(&cfg, &n, port, SAMPLE_MIN, false, &cancel, &t));
     assert(t.error == CURLE_PEER_FAILED_VERIFICATION);
+    strcpy(n.host, GITHUB_RAW);
+    assert(probe_endpoint(&cfg, &n, port, SAMPLE_MIN, false, &cancel, &t));
+    strcpy(n.host, GITHUB_ARCHIVE);
+    assert(probe_endpoint(&cfg, &n, port, SAMPLE_MIN, false, &cancel, &t));
+    strcpy(n.host, GITHUB_RELEASE);
+    strcpy(cfg.github_release_path, "/github-production-release-asset/test?sig=fixture");
+    assert(probe_endpoint(&cfg, &n, port, SAMPLE_MIN, false, &cancel, &t));
     return NULL;
 }
 
@@ -211,9 +230,9 @@ int main(int argc, char **argv)
     unsigned char wire[32] = {0};
     wire[12] = 3;
     memcpy(wire + 13, "cdn", 3);
-    assert(steam_wire_question(wire, 21));
+    assert(optimizer_wire_question(wire, 21));
     wire[12] = 0xc0;
-    assert(!steam_wire_question(wire, 21));
+    assert(!optimizer_wire_question(wire, 21));
     puts("Discovery, DNS parser, scoring, overlay, and config recovery passed.");
     return 0;
 }

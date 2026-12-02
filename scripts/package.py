@@ -7,16 +7,16 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 DEPS = ROOT / ".deps"
-payloads = [DIST / "steam-cdn-optimizer.elf", DIST / "nanodns.elf"]
+payloads = [DIST / "nanodns.elf"]
 subprocess.run([sys.executable, ROOT / "scripts/verify_elf.py", *payloads], check=True)
 ca = DEPS / "network-ps5/cacert.pem"
 if hashlib.sha256(ca.read_bytes()).hexdigest() != "a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505":
     raise SystemExit("Unexpected CA bundle")
-zip_path = DIST / "steam-cdn-optimizer.zip"
+zip_path = DIST / "nanodns-cdn.zip"
 with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
     for path in payloads:
         archive.write(path, path.name)
-    archive.write(ca, "cacert.pem")
+    archive.write(ca, "licenses/mozilla-ca-extract.pem")
     for name in ("README.md", "README_CN.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "TEST_REPORT.md"):
         archive.write(ROOT / name, name)
     archive.write(ROOT / "third_party/cjson/LICENSE", "licenses/cJSON.txt")

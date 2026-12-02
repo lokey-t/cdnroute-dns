@@ -1,4 +1,4 @@
-name: Steam CDN Optimizer
+name: nanoDNS CDN Optimizer
 on:
   push:
     branches: ['**']
@@ -30,19 +30,16 @@ jobs:
           echo "LLVM_CONFIG=llvm-config-18" >> "$GITHUB_ENV"
       - name: Cross-build HTTPS dependencies
         run: python3 scripts/build_network.py --sdk "$PS5_PAYLOAD_SDK"
-      - name: Cross-build both PS5 payloads
-        run: |
-          make -f optimizer.mk -j2
-          make
-          cp nanodns.elf dist/
+      - name: Cross-build integrated PS5 payload
+        run: make -j2
       - name: Check SDK ELF format and package
         run: |
-          readelf -h -l -d dist/steam-cdn-optimizer.elf
+          readelf -h -l -d dist/nanodns.elf
           python3 scripts/package.py
           (cd dist && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: steam-cdn-optimizer-ps5
+          name: nanodns-cdn-ps5
           path: dist/
           if-no-files-found: error
   release:
@@ -54,7 +51,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: steam-cdn-optimizer-ps5
+          name: nanodns-cdn-ps5
           path: dist
       - name: Create GitHub Release
         env:
@@ -62,4 +59,4 @@ jobs:
         run: |
           (cd dist && sha256sum -c SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            dist/steam-cdn-optimizer.elf dist/steam-cdn-optimizer.zip dist/SHA256SUMS dist/nanodns.elf
+            dist/nanodns.elf dist/nanodns-cdn.zip dist/SHA256SUMS

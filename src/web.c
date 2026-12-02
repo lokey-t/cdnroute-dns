@@ -66,6 +66,8 @@ static void status_json(int fd, App *app)
     cJSON_AddBoolToObject(obj, "automatic", app->config.automatic);
     cJSON_AddBoolToObject(obj, "paused", app->paused);
     cJSON_AddBoolToObject(obj, "overlay", app->config.overlay);
+    cJSON_AddBoolToObject(obj, "steam", app->config.steam);
+    cJSON_AddBoolToObject(obj, "github", app->config.github);
     cJSON_AddBoolToObject(obj, "publish_error", app->publish_error);
     cJSON_AddBoolToObject(obj, "network_busy", app->network_busy);
     cJSON_AddBoolToObject(obj, "traffic_known", app->traffic_known);
@@ -74,7 +76,7 @@ static void status_json(int fd, App *app)
     int64_t now = unix_s();
     for (int i = 0; i < app->group_count; ++i) {
         const Group *g = &app->groups[i];
-        if (!g->unavailable && g->expires > now && g->count) {
+        if (!g->unavailable && g->expires > now && g->count && cdn_enabled(&app->config, g->host)) {
             cJSON *item = node_json(&g->nodes[g->selected]);
             cJSON_AddBoolToObject(item, "manual", g->manual);
             cJSON_AddItemToArray(active, item);
@@ -95,6 +97,16 @@ static int change_config(App *app, const cJSON *request, bool restore)
     const cJSON *automatic = cJSON_GetObjectItemCaseSensitive(request, "automatic");
     const cJSON *overlay = cJSON_GetObjectItemCaseSensitive(request, "overlay");
     const cJSON *interval = cJSON_GetObjectItemCaseSensitive(request, "interval_s");
+    const cJSON *steam = cJSON_GetObjectItemCaseSensitive(request, "steam");
+    const cJSON *github = cJSON_GetObjectItemCaseSensitive(request, "github");
+    if (steam) {
+        if (!cJSON_IsBool(steam)) return 1;
+        cfg.steam = cJSON_IsTrue(steam);
+    }
+    if (github) {
+        if (!cJSON_IsBool(github)) return 1;
+        cfg.github = cJSON_IsTrue(github);
+    }
     if (restore) cfg.overlay = false;
     if (automatic) {
         if (!cJSON_IsBool(automatic)) return 1;
@@ -112,7 +124,12 @@ static int change_config(App *app, const cJSON *request, bool restore)
     if (config_save(app, &cfg, true)) return -1;
     if (cfg.interval_s != app->config.interval_s || (cfg.automatic && !app->config.automatic))
         app->next_scan = monotonic_ms() + (int64_t)cfg.interval_s * 1000;
+    bool providers_changed = cfg.steam != app->config.steam || cfg.github != app->config.github;
     app->config = cfg;
+    if (providers_changed) {
+        app->requested = true;
+        atomic_store(&app->cancel, true);
+    }
     if (!cfg.overlay) atomic_store(&app->cancel, true);
     app->publish_error = overlay_publish(app) != 0;
     return app->publish_error ? -1 : 0;
@@ -125,7 +142,8 @@ static int select_node(App *app, const cJSON *request)
     if (!cJSON_IsString(host) || !cJSON_IsString(ip) || !app->config.overlay) return 1;
     for (int i = 0; i < app->group_count; ++i) {
         Group *g = &app->groups[i];
-        if (g->expires <= unix_s() || g->unavailable || strcmp(g->host, host->valuestring)) continue;
+        if (g->expires <= unix_s() || g->unavailable || !cdn_enabled(&app->config, g->host) ||
+            strcmp(g->host, host->valuestring)) continue;
         for (int j = 0; j < g->count; ++j) {
             if (strcmp(g->nodes[j].ip, ip->valuestring)) continue;
             Group old = *g;

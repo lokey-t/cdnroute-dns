@@ -30,6 +30,8 @@ try {
     }
     python scripts/embed_web.py build/web_assets.h
     Assert-Success "Embedding web assets"
+    python scripts/embed_ca.py .deps/network-ps5/cacert.pem build/ca_bundle.h
+    Assert-Success "Embedding trusted CA roots"
     New-Item -ItemType Directory -Force -Path "dist" | Out-Null
 
     $target = @("-target", "x86_64-sie-ps5", "--sysroot=$sdkPath", "-isystem",
@@ -43,11 +45,9 @@ try {
         ForEach-Object { ".deps/network-ps5/lib/lib$_.a" })
     & $clangPath @target -Wno-unreachable-code-generic-assoc -DCJSON_NESTING_LIMIT=32 -c third_party/cjson/cJSON.c -o build/cjson-ps5.o
     Assert-Success "Cross-compiling cJSON"
-    & $clangPath @target @warnings -DOPT_PS5=1 @includes @sources build/cjson-ps5.o @archives @link -o dist/steam-cdn-optimizer.elf
-    Assert-Success "Linking Steam CDN Optimizer"
-    & $clangPath @target @warnings -DPLATFORM_PS5=1 main.c @link -o dist/nanodns.elf
-    Assert-Success "Linking nanoDNS"
-    python scripts/verify_elf.py dist/steam-cdn-optimizer.elf dist/nanodns.elf
+    & $clangPath @target @warnings -DPLATFORM_PS5=1 -DOPT_PS5=1 -DNANODNS_OPTIMIZER=1 @includes main.c @sources build/cjson-ps5.o @archives @link -o dist/nanodns.elf
+    Assert-Success "Linking nanoDNS and embedded CDN optimizer"
+    python scripts/verify_elf.py dist/nanodns.elf
     Assert-Success "Verifying PS5 ELF files"
 } finally {
     Pop-Location

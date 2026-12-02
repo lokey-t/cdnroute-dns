@@ -51,6 +51,11 @@ const char *region_for(const char *host)
     return "Unknown";
 }
 
+bool cdn_enabled(const Config *cfg, const char *host)
+{
+    return cdn_host(host) ? cfg->steam : cfg->github && github_cdn_domain(host);
+}
+
 bool public_address(int family, const void *raw)
 {
     const unsigned char *a = raw;

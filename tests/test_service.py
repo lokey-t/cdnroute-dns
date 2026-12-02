@@ -17,14 +17,27 @@ UNIT = Path(sys.argv[2]).resolve()
 
 class Sample(BaseHTTPRequestHandler):
     def do_GET(self):
-        assert self.headers["Host"].startswith("localhost:")
-        assert self.path == "/depot/228983/chunk/664e2e318c697aa4f47e4bf517c0b9d682fb43d8"
+        host = self.headers["Host"].split(":", 1)[0]
         assert self.headers["Range"] == "bytes=0-32767"
-        body = bytes.fromhex("DBBC08C63F0ABC0A17551D9A20D5F0C4") + b"z" * (32768 - 16)
+        if host == "localhost":
+            assert self.path == "/depot/228983/chunk/664e2e318c697aa4f47e4bf517c0b9d682fb43d8"
+            prefix = bytes.fromhex("DBBC08C63F0ABC0A17551D9A20D5F0C4")
+            media_type = "application/x-steam-chunk"
+        elif host == "raw.githubusercontent.com":
+            assert self.path.endswith("/unicodetools/data/ucd/16.0.0/UnicodeData.txt")
+            prefix, media_type = b"0000;<control>;C", "text/plain; charset=utf-8"
+        elif host == "codeload.github.com":
+            assert self.path.startswith("/ps5-payload-dev/sdk/zip/")
+            prefix, media_type = b"PK\x03\x04", "application/zip"
+        else:
+            assert host == "release-assets.githubusercontent.com"
+            assert self.path == "/github-production-release-asset/test?sig=fixture"
+            prefix, media_type = b"PK\x03\x04", "application/octet-stream"
+        body = prefix + b"z" * (32768 - len(prefix))
         self.send_response(206)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Content-Range", "bytes 0-32767/1048832")
-        self.send_header("Content-Type", "application/x-steam-chunk")
+        self.send_header("Content-Type", media_type)
         self.end_headers()
         self.wfile.write(body)
 
@@ -35,7 +48,7 @@ def tls_test(folder):
     cert, key = folder / "cert.pem", folder / "key.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                     "-keyout", key, "-out", cert, "-subj", "/CN=localhost",
-                    "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
+                    "-addext", "subjectAltName=DNS:localhost,DNS:raw.githubusercontent.com,DNS:codeload.github.com,DNS:release-assets.githubusercontent.com"], check=True, capture_output=True)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
     names = []
@@ -63,7 +76,9 @@ def tls_test(folder):
         try:
             subprocess.run([UNIT, str(server.server_port), str(stalled.getsockname()[1])],
                            env={**os.environ, "OPT_TEST_CA": str(cert)}, check=True, timeout=20)
-            assert names.count("localhost") == 8 and names.count("wrong.example") == 8
+            for name in ("localhost", "wrong.example", "raw.githubusercontent.com", "codeload.github.com",
+                         "release-assets.githubusercontent.com"):
+                assert names.count(name) == 8
         finally:
             server.shutdown()
             worker.join()
@@ -73,7 +88,7 @@ def management_test(folder):
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     config = {"web_bind": "127.0.0.1", "web_port": port, "upstream_dns": ["127.0.0.253"],
-              "automatic": False, "notifications": False, "cell_ids": [0],
+              "automatic": False, "notifications": False, "steam": True, "github": False, "cell_ids": [0],
               "sample_bytes": 32768, "budget_bytes": 131072}
     (folder / "config.json").write_text(json.dumps(config))
     process = subprocess.Popen([APP, folder])

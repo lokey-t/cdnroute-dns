@@ -1,4 +1,5 @@
 #include "optimizer.h"
+#include "cdn_policy.h"
 
 #include <arpa/inet.h>
 #include <stdlib.h>
@@ -6,7 +7,7 @@
 
 static int add_host(char (*hosts)[HOST_SIZE], int count, int cap, const char *name)
 {
-    if (count == cap || !cdn_host(name)) return count;
+    if (count == cap || (!cdn_host(name) && !github_cdn_domain(name))) return count;
     for (int i = 0; i < count; ++i) if (!strcmp(hosts[i], name)) return count;
     strcpy(hosts[count], name);
     return count + 1;
@@ -24,7 +25,7 @@ int directory_hosts(const cJSON *root, char (*hosts)[HOST_SIZE], int capacity)
         const cJSON *tls = cJSON_GetObjectItemCaseSensitive(item, "https_support");
         const cJSON *host = cJSON_GetObjectItemCaseSensitive(item, "vhost");
         if (!cJSON_IsString(host)) host = cJSON_GetObjectItemCaseSensitive(item, "host");
-        if (cJSON_IsString(kind) && cJSON_IsString(host) &&
+        if (cJSON_IsString(kind) && cJSON_IsString(host) && cdn_host(host->valuestring) &&
             (!strcmp(kind->valuestring, "SteamCache") || !strcmp(kind->valuestring, "CDN")) &&
             cJSON_IsString(tls) && (!strcmp(tls->valuestring, "optional") ||
                                     !strcmp(tls->valuestring, "mandatory")))
@@ -91,21 +92,29 @@ int discover(const Config *cfg, Node *nodes, const atomic_bool *cancel)
     d->cfg = cfg;
     d->cancel = cancel;
     atomic_init(&d->next, 0);
-    run_workers(d, request_directories, cfg->cell_count);
-    d->total = add_host(d->hosts, d->total, MAX_HOSTS, "steampipe.akamaized.net");
-    d->total = add_host(d->hosts, d->total, MAX_HOSTS, "fastly.cdn.steampipe.steamcontent.com");
-    d->total = add_host(d->hosts, d->total, MAX_HOSTS, "cache3-sea1.steamcontent.com");
-    for (int i = 0; i < cfg->cell_count; ++i) {
-        char current[8][HOST_SIZE];
-        int count = directory_hosts(d->directories[i], current, 8);
-        for (int j = 0; j < count; ++j)
-            d->total = add_host(d->hosts, d->total, MAX_HOSTS, current[j]);
-        cJSON_Delete(d->directories[i]);
+    if (cfg->github) {
+        d->total = add_host(d->hosts, d->total, MAX_HOSTS, GITHUB_RAW);
+        d->total = add_host(d->hosts, d->total, MAX_HOSTS, GITHUB_ARCHIVE);
+        if (cfg->github_release_path[0])
+            d->total = add_host(d->hosts, d->total, MAX_HOSTS, GITHUB_RELEASE);
+    }
+    if (cfg->steam) {
+        run_workers(d, request_directories, cfg->cell_count);
+        d->total = add_host(d->hosts, d->total, MAX_HOSTS, "steampipe.akamaized.net");
+        d->total = add_host(d->hosts, d->total, MAX_HOSTS, "fastly.cdn.steampipe.steamcontent.com");
+        d->total = add_host(d->hosts, d->total, MAX_HOSTS, "cache3-sea1.steamcontent.com");
+        for (int i = 0; i < cfg->cell_count; ++i) {
+            char current[8][HOST_SIZE];
+            int count = directory_hosts(d->directories[i], current, 8);
+            for (int j = 0; j < count; ++j)
+                d->total = add_host(d->hosts, d->total, MAX_HOSTS, current[j]);
+            cJSON_Delete(d->directories[i]);
+        }
     }
     int ordered = 0;
     for (int priority = 0; priority < 2; ++priority)
         for (int i = 0; i < d->total; ++i)
-            if ((!strcmp(region_for(d->hosts[i]), "Unknown")) == priority) d->order[ordered++] = i;
+            if ((!github_cdn_domain(d->hosts[i]) && !strcmp(region_for(d->hosts[i]), "Unknown")) == priority) d->order[ordered++] = i;
 
     run_workers(d, resolve_hosts, d->total);
 

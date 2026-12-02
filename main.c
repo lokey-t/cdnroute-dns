@@ -26,7 +26,9 @@
 #elif defined(PLATFORM_PS5)
 #include <ps5/kernel.h>
 #include <ps5/klog.h>
-#include "include/nanodns_steam.h"
+#ifdef NANODNS_OPTIMIZER
+#include "include/embedded_optimizer.h"
+#endif
 #define PAYLOAD_EXEC_NAME "nanodns.elf"
 #else
 #error "Define PLATFORM_PS4 or PLATFORM_PS5"
@@ -1757,17 +1759,17 @@ handle_dns_request(const app_config_t *cfg, int server_fd, int *upstream_fds,
                  question.qname);
     } else {
       rule = find_matching_rule(cfg, question.qname);
-#if defined(PLATFORM_PS5)
+#ifdef NANODNS_OPTIMIZER
       if(rule == NULL && (question.flags & 0xf800) == 0 &&
-         steam_wire_question(request, question.question_end)) {
+         optimizer_wire_question(request, question.question_end)) {
         unsigned char ip[16];
         unsigned ttl;
-        if(steam_rule_lookup(question.qname, question.qtype, ip, &ttl) &&
+        if(optimizer_address(question.qname, question.qtype, ip, &ttl) &&
            build_address_response(request, &question, ip, question.qtype,
                                   question.qtype == 1 ? 4 : 16, ttl, response,
                                   sizeof(response), &response_len) == 0) {
           send_dns_response_to_client(server_fd, response, response_len, client_addr,
-                                      client_len, "steam-cdn", "sendto(client, steam-cdn)");
+                                      client_len, "cdn-optimizer", "sendto(client, cdn-optimizer)");
           return;
         }
       }
@@ -2071,6 +2073,12 @@ main(void) {
         listeners[SERVER_LISTENER_IPV6].fd >= 0);
   }
 
+#ifdef NANODNS_OPTIMIZER
+  if(!optimizer_attach(cfg.quiet_enabled != 0)) {
+    log_printf("[nanodns] optimizer unavailable; DNS service remains active\n");
+  }
+#endif
+
   while(g_running) {
     nfds_t poll_count = 0;
     int64_t current_ms = now_ms();
@@ -2135,6 +2143,10 @@ main(void) {
   for(size_t i = 0; i < SERVER_LISTENER_COUNT; ++i) {
     invalidate_server_listener(&listeners[i]);
   }
+
+#ifdef NANODNS_OPTIMIZER
+  optimizer_detach();
+#endif
   close_upstream_sockets(upstream_fds, MAX_UPSTREAMS);
   net_fini();
   logger_fini();

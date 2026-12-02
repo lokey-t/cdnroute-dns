@@ -5,6 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifdef OPT_PS5
+#include <unistd.h>
+#include "ca_bundle.h"
+#endif
 
 static int progress(void *arg, curl_off_t total, curl_off_t now,
                     curl_off_t up_total, curl_off_t up_now)
@@ -39,8 +43,15 @@ CURL *http_open(const Config *cfg, const char *url, const char *host, const char
     SET(CURLOPT_XFERINFOFUNCTION, progress);
     SET(CURLOPT_XFERINFODATA, (void *)cancel);
     SET(CURLOPT_NOPROGRESS, 0L);
-    SET(CURLOPT_USERAGENT, "PS5-Steam-CDN-Optimizer/1.0");
-    if (cfg->ca[0]) { SET(CURLOPT_CAINFO, cfg->ca); }
+    SET(CURLOPT_USERAGENT, "nanoDNS-CDN-Optimizer/1.1");
+    bool custom_ca = cfg->ca[0] != 0;
+#ifdef OPT_PS5
+    if (custom_ca && !strcmp(cfg->ca, DEFAULT_DATA "/cacert.pem") &&
+        access(cfg->ca, F_OK) != 0) custom_ca = false;
+    struct curl_blob ca = { trusted_ca, sizeof(trusted_ca), CURL_BLOB_NOCOPY };
+    if (!custom_ca) { SET(CURLOPT_CAINFO_BLOB, &ca); }
+#endif
+    if (custom_ca) { SET(CURLOPT_CAINFO, cfg->ca); }
 #undef SET
     return curl;
 fail:
