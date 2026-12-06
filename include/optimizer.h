@@ -24,19 +24,35 @@
 #define SAMPLE_MIN 32768
 #define TRIALS 3
 #define KEEP_NODES 5
+#define RECENT_STEAM_HOSTS 8
 
 typedef struct {
     int workers, candidates, tcp_ms, http_ms, interval_s, cooldown_s;
     int sample_bytes, budget_bytes, web_port, health_s;
-    bool automatic, ipv6, notifications, overlay, steam, github;
+    bool automatic, ipv6, notifications, overlay, steam, github, playden, steam_doh;
     char web_bind[IP_SIZE];
     char dns[MAX_RESOLVERS][IP_SIZE];
+    char steam_primary_dns[IP_SIZE];
     int dns_count;
     char path[192];
     char ca[512];
     char github_release_path[4096];
     int cells[8], cell_count;
 } Config;
+
+typedef enum { CDN_STEAM, CDN_GITHUB, CDN_PLAYDEN, CDN_GOG, CDN_MICROSOFT } CdnProvider;
+
+typedef struct {
+    const char *host, *path;
+    CdnProvider provider;
+    const char *mime, *prefix, *json_key;
+    size_t full_limit;
+} ServiceProbe;
+
+extern const ServiceProbe service_probes[];
+const ServiceProbe *service_probe(const char *host);
+bool cdn_supported(const char *host);
+const char *cdn_provider_name(const char *host);
 
 typedef struct {
     char host[HOST_SIZE], ip[IP_SIZE];
@@ -56,8 +72,13 @@ typedef struct {
 } Group;
 
 typedef struct {
+    char hosts[RECENT_STEAM_HOSTS][HOST_SIZE];
+    unsigned next;
+} SteamRequests;
+
+typedef struct {
     pthread_mutex_t mutex, log_mutex;
-    atomic_bool cancel, stopping;
+    atomic_bool cancel, stopping, steam_doh_enabled;
     Config config;
     char data[512], token[65];
     bool running, requested, paused, publish_error, web_failed, network_busy, traffic_known;
@@ -65,6 +86,7 @@ typedef struct {
     int node_count, group_count, health_cursor;
     Node nodes[MAX_NODES];
     Group groups[MAX_GROUPS];
+    SteamRequests steam_requests;
     char phase[40];
 } App;
 
@@ -100,13 +122,20 @@ int dns_lookup(const Config *cfg, const char *host, int family,
                char (*ips)[IP_SIZE], int capacity, const atomic_bool *cancel);
 int dns_answers(const unsigned char *packet, size_t length, unsigned id,
                 const char *host, unsigned type, char (*ips)[IP_SIZE], int capacity);
+size_t dns_query_packet(unsigned char *data, const char *host, unsigned id, unsigned type);
+bool dns_doh_matches(const unsigned char *packet, size_t length, const char *host, unsigned type);
+size_t doh_exchange(const Config *cfg, const char *server, const char *ip, unsigned port,
+                    const char *host, unsigned type, unsigned id, uint8_t *reply,
+                    size_t capacity, const atomic_bool *cancel);
+size_t steam_doh_query(const Config *cfg, const char *host, unsigned type, unsigned id, uint8_t *reply,
+                       size_t capacity, const atomic_bool *cancel, const char **via);
 CURL *http_open(const Config *cfg, const char *url, const char *host, const char *ip, unsigned port,
                 struct curl_slist **resolve, const atomic_bool *cancel);
 cJSON *fetch_directory(const Config *cfg, int cell, const atomic_bool *cancel);
 int directory_hosts(const cJSON *root, char (*hosts)[HOST_SIZE], int capacity);
 const char *github_asset_path(const char *url);
 void github_resolve_asset(Config *cfg, const atomic_bool *cancel);
-int discover(const Config *cfg, Node *nodes, const atomic_bool *cancel);
+int discover(const Config *cfg, const SteamRequests *requests, Node *nodes, const atomic_bool *cancel);
 bool probe_endpoint(const Config *cfg, const Node *node, unsigned port, size_t bytes,
                     bool screening, const atomic_bool *cancel, Trial *out);
 bool probe(const Config *cfg, const Node *node, size_t bytes, bool screening,

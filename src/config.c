@@ -23,8 +23,8 @@ static const struct { const char *name; size_t offset; int min, max, value; } nu
 
 static const struct { const char *name; size_t offset; bool value; } flags[] = {
 #define BOOL(field, value) {#field, offsetof(Config, field), value}
-    BOOL(automatic, true), BOOL(ipv6, false), BOOL(notifications, true), BOOL(overlay, true),
-    BOOL(steam, true), BOOL(github, true)
+    BOOL(automatic, true), BOOL(ipv6, false), BOOL(notifications, false), BOOL(overlay, true),
+    BOOL(steam, true), BOOL(github, true), BOOL(playden, true), BOOL(steam_doh, true)
 #undef BOOL
 };
 
@@ -83,6 +83,10 @@ static bool config_parse(const cJSON *obj, Config *cfg)
         if (!cJSON_IsBool(item)) return false;
         *(bool *)((char *)cfg + flags[i].offset) = cJSON_IsTrue(item);
     }
+    if (!cfg->steam && !cfg->github && !cJSON_GetObjectItemCaseSensitive(obj, "playden"))
+        cfg->playden = false;
+    if ((!cfg->steam || !cfg->overlay) && !cJSON_GetObjectItemCaseSensitive(obj, "steam_doh"))
+        cfg->steam_doh = false;
     unsigned char raw[16];
     if (!get_text(obj, "web_bind", cfg->web_bind, sizeof(cfg->web_bind)) ||
         inet_pton(AF_INET, cfg->web_bind, raw) != 1 ||
@@ -174,6 +178,7 @@ int config_load(App *app)
             config_defaults(&parsed);
             log_event(app, "Invalid config archived. Safe defaults generated with overlay disabled.");
             parsed.overlay = false;
+            parsed.steam_doh = false;
             if (config_save(app, &parsed, false)) return -1;
         }
     }

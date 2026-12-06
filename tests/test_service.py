@@ -15,9 +15,40 @@ import time
 APP = Path(sys.argv[1]).resolve()
 UNIT = Path(sys.argv[2]).resolve()
 
+NEW_HOSTS = ("store.steampowered.com", "api.steampowered.com", "cdn.cloudflare.steamstatic.com", "github.com")
+
 class Sample(BaseHTTPRequestHandler):
+    def do_POST(self):
+        assert self.path == "/dns-query"
+        assert self.headers["Content-Type"] == "application/dns-message"
+        assert self.headers["Accept"] == "application/dns-message"
+        query = self.rfile.read(int(self.headers["Content-Length"]))
+        assert query[:12] == bytes.fromhex("000001000001000000000000")
+        assert query[12:-4] == b"\x03api\x0csteampowered\x03com\0"
+        reply = b"\0\0\x81\x80\0\1\0\1\0\0\0\0" + query[12:-4]
+        reply += bytes.fromhex("00010001c00c000100010000003c000401020304")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/dns-message")
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+
     def do_GET(self):
         host = self.headers["Host"].split(":", 1)[0]
+        if host in NEW_HOSTS[:2]:
+            assert "Range" not in self.headers
+            if host == NEW_HOSTS[0]:
+                assert self.path == "/api/appdetails?appids=620&l=english"
+                body = b'{"620":{"success":true,"data":{"steam_appid":620}}}'
+            else:
+                assert self.path == "/IContentServerDirectoryService/GetServersForSteamPipe/v1/?cell_id=0&format=json"
+                body = b'{"response":{"servers":[]}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         assert self.headers["Range"] == "bytes=0-32767"
         if host == "localhost":
             assert self.path == "/depot/228983/chunk/664e2e318c697aa4f47e4bf517c0b9d682fb43d8"
@@ -29,6 +60,12 @@ class Sample(BaseHTTPRequestHandler):
         elif host == "codeload.github.com":
             assert self.path.startswith("/ps5-payload-dev/sdk/zip/")
             prefix, media_type = b"PK\x03\x04", "application/zip"
+        elif host == NEW_HOSTS[2]:
+            assert self.path == "/steam/apps/620/library_hero.jpg"
+            prefix, media_type = b"\xff\xd8\xff", "image/jpeg"
+        elif host == NEW_HOSTS[3]:
+            assert self.path == "/leolobato/playden-ps5"
+            prefix, media_type = b"\n\n<!DOCTYPE html>", "text/html; charset=utf-8"
         else:
             assert host == "release-assets.githubusercontent.com"
             assert self.path == "/github-production-release-asset/test?sig=fixture"
@@ -36,7 +73,7 @@ class Sample(BaseHTTPRequestHandler):
         body = prefix + b"z" * (32768 - len(prefix))
         self.send_response(206)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Content-Range", "bytes 0-32767/1048832")
+        self.send_header("Content-Range", "bytes 0-32767/*" if host == "github.com" else "bytes 0-32767/1048832")
         self.send_header("Content-Type", media_type)
         self.end_headers()
         self.wfile.write(body)
@@ -46,9 +83,12 @@ class Sample(BaseHTTPRequestHandler):
 
 def tls_test(folder):
     cert, key = folder / "cert.pem", folder / "key.pem"
+    names_with_cert = ("localhost", "raw.githubusercontent.com", "codeload.github.com",
+                       "release-assets.githubusercontent.com", *NEW_HOSTS)
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                     "-keyout", key, "-out", cert, "-subj", "/CN=localhost",
-                    "-addext", "subjectAltName=DNS:localhost,DNS:raw.githubusercontent.com,DNS:codeload.github.com,DNS:release-assets.githubusercontent.com"], check=True, capture_output=True)
+                    "-addext", "subjectAltName=" + ",".join("DNS:" + n for n in names_with_cert)],
+                   check=True, capture_output=True)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
     names = []
@@ -76,9 +116,8 @@ def tls_test(folder):
         try:
             subprocess.run([UNIT, str(server.server_port), str(stalled.getsockname()[1])],
                            env={**os.environ, "OPT_TEST_CA": str(cert)}, check=True, timeout=20)
-            for name in ("localhost", "wrong.example", "raw.githubusercontent.com", "codeload.github.com",
-                         "release-assets.githubusercontent.com"):
-                assert names.count(name) == 8
+            for name in (*names_with_cert, "wrong.example"):
+                assert names.count(name) == (10 if name == "localhost" else 8)
         finally:
             server.shutdown()
             worker.join()
@@ -88,7 +127,8 @@ def management_test(folder):
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     config = {"web_bind": "127.0.0.1", "web_port": port, "upstream_dns": ["127.0.0.253"],
-              "automatic": False, "notifications": False, "steam": True, "github": False, "cell_ids": [0],
+              "automatic": False, "notifications": False, "steam": True, "steam_doh": False,
+              "github": False, "playden": False, "cell_ids": [0],
               "sample_bytes": 32768, "budget_bytes": 131072}
     (folder / "config.json").write_text(json.dumps(config))
     process = subprocess.Popen([APP, folder])
@@ -125,6 +165,9 @@ def management_test(folder):
         assert request("POST", "/api/config", "f" * 64, {"automatic": True})[0] == 403
         assert request("POST", "/api/config", token, {}, {"Origin": "http://example.org"})[0] == 403
         assert request("POST", "/api/config", token, {"interval_s": -1})[0] == 400
+        assert request("POST", "/api/config", token, {"playden": "yes"})[0] == 400
+        assert request("POST", "/api/config", token, {"steam_doh": "yes"})[0] == 400
+        assert json.loads(request("GET", "/api/status", token)[1])["playden"] is False
         assert request("POST", "/api/config", token, {"interval_s": 600})[0] == 200
         assert json.loads(request("GET", "/api/status", token)[1])["interval_s"] == 600
         assert request("POST", "/api/select", token, {"host": "unverified.test", "ip": "1.1.1.1"})[0] == 400
@@ -139,7 +182,10 @@ def management_test(folder):
         assert state["nodes"] == [] and state["active"] == []
         assert request("POST", "/api/stop", token, {})[0] == 200
         assert json.loads(request("GET", "/api/status", token)[1])["paused"]
+        assert request("POST", "/api/config", token, {"steam_doh": True})[0] == 200
+        assert json.loads(request("GET", "/api/status", token)[1])["steam_doh"] is True
         assert request("POST", "/api/restore", token, {})[0] == 200
+        assert json.loads(request("GET", "/api/status", token)[1])["steam_doh"] is False
         assert (folder / "active.rules").read_text() == ""
         assert json.loads(request("GET", "/api/history", token)[1])
         assert b"Management action" in request("GET", "/api/log", token)[1]

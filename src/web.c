@@ -67,7 +67,9 @@ static void status_json(int fd, App *app)
     cJSON_AddBoolToObject(obj, "paused", app->paused);
     cJSON_AddBoolToObject(obj, "overlay", app->config.overlay);
     cJSON_AddBoolToObject(obj, "steam", app->config.steam);
+    cJSON_AddBoolToObject(obj, "steam_doh", app->config.steam_doh);
     cJSON_AddBoolToObject(obj, "github", app->config.github);
+    cJSON_AddBoolToObject(obj, "playden", app->config.playden);
     cJSON_AddBoolToObject(obj, "publish_error", app->publish_error);
     cJSON_AddBoolToObject(obj, "network_busy", app->network_busy);
     cJSON_AddBoolToObject(obj, "traffic_known", app->traffic_known);
@@ -98,16 +100,26 @@ static int change_config(App *app, const cJSON *request, bool restore)
     const cJSON *overlay = cJSON_GetObjectItemCaseSensitive(request, "overlay");
     const cJSON *interval = cJSON_GetObjectItemCaseSensitive(request, "interval_s");
     const cJSON *steam = cJSON_GetObjectItemCaseSensitive(request, "steam");
+    const cJSON *steam_doh = cJSON_GetObjectItemCaseSensitive(request, "steam_doh");
     const cJSON *github = cJSON_GetObjectItemCaseSensitive(request, "github");
+    const cJSON *playden = cJSON_GetObjectItemCaseSensitive(request, "playden");
     if (steam) {
         if (!cJSON_IsBool(steam)) return 1;
         cfg.steam = cJSON_IsTrue(steam);
+    }
+    if (steam_doh) {
+        if (!cJSON_IsBool(steam_doh)) return 1;
+        cfg.steam_doh = cJSON_IsTrue(steam_doh);
     }
     if (github) {
         if (!cJSON_IsBool(github)) return 1;
         cfg.github = cJSON_IsTrue(github);
     }
-    if (restore) cfg.overlay = false;
+    if (playden) {
+        if (!cJSON_IsBool(playden)) return 1;
+        cfg.playden = cJSON_IsTrue(playden);
+    }
+    if (restore) cfg.overlay = cfg.steam_doh = false;
     if (automatic) {
         if (!cJSON_IsBool(automatic)) return 1;
         cfg.automatic = cJSON_IsTrue(automatic);
@@ -124,8 +136,11 @@ static int change_config(App *app, const cJSON *request, bool restore)
     if (config_save(app, &cfg, true)) return -1;
     if (cfg.interval_s != app->config.interval_s || (cfg.automatic && !app->config.automatic))
         app->next_scan = monotonic_ms() + (int64_t)cfg.interval_s * 1000;
-    bool providers_changed = cfg.steam != app->config.steam || cfg.github != app->config.github;
+    bool providers_changed = cfg.steam != app->config.steam || cfg.steam_doh != app->config.steam_doh ||
+                             cfg.github != app->config.github ||
+                             cfg.playden != app->config.playden;
     app->config = cfg;
+    atomic_store(&app->steam_doh_enabled, cfg.steam_doh);
     if (providers_changed) {
         app->requested = true;
         atomic_store(&app->cancel, true);

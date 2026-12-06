@@ -7,10 +7,19 @@
 #include <string.h>
 #include <unistd.h>
 
+static void remember_steam_request(SteamRequests *requests, const char *host)
+{
+    if (!valid_host(host)) return;
+    for (int i = 0; i < RECENT_STEAM_HOSTS; ++i)
+        if (!strcmp(requests->hosts[i], host)) return;
+    strcpy(requests->hosts[requests->next], host);
+    requests->next = (requests->next + 1) % RECENT_STEAM_HOSTS;
+}
+
 bool optimizer_rule_address(App *app, const char *host, unsigned type,
                             unsigned char *raw, unsigned *ttl)
 {
-    if ((type != 1 && type != 28) || (!steam_cdn_domain(host) && !github_cdn_domain(host)) ||
+    if ((type != 1 && type != 28) || !cdn_supported(host) ||
         pthread_mutex_trylock(&app->mutex) != 0) return false;
     int family = type == 1 ? AF_INET : AF_INET6;
     int64_t now = unix_s();
@@ -26,6 +35,7 @@ bool optimizer_rule_address(App *app, const char *host, unsigned type,
             if (found) *ttl = g->expires - now < 15 ? (unsigned)(g->expires - now) : 15;
             break;
         }
+        if (!found && steam_cdn_domain(host)) remember_steam_request(&app->steam_requests, host);
     }
     pthread_mutex_unlock(&app->mutex);
     return found;
@@ -120,11 +130,14 @@ void optimizer_scan(App *app, const Config *cfg)
         log_event(app, "Could not allocate scan results.");
         return;
     }
-    log_event(app, "Discovering Steam and GitHub CDN servers.");
+    log_event(app, "Discovering enabled CDN and Playden service endpoints.");
     if (cfg->notifications) platform_notify("Discovering CDN Servers");
     Config targets = *cfg;
     github_resolve_asset(&targets, &app->cancel);
-    int count = discover(&targets, nodes, &app->cancel);
+    pthread_mutex_lock(&app->mutex);
+    SteamRequests requests = app->steam_requests;
+    pthread_mutex_unlock(&app->mutex);
+    int count = discover(&targets, &requests, nodes, &app->cancel);
     if (count < 0 || atomic_load(&app->cancel)) goto done;
     pthread_mutex_lock(&app->mutex);
     strcpy(app->phase, "benchmarking");

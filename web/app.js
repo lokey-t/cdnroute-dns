@@ -33,7 +33,9 @@ function render(status, settings) {
     byId('automatic').checked = status.automatic;
     byId('overlay').checked = status.overlay;
     byId('steam').checked = status.steam;
+    byId('steam-doh').checked = status.steam_doh;
     byId('github').checked = status.github;
+    byId('playden').checked = status.playden;
     byId('interval').value = status.interval_s / 60;
   }
   const active = byId('active');
@@ -118,7 +120,9 @@ byId('auth').onsubmit = event => {
 byId('settings').onsubmit = event => {
   event.preventDefault();
   run('config', { automatic: byId('automatic').checked, overlay: byId('overlay').checked,
-    steam: byId('steam').checked, github: byId('github').checked, interval_s: Math.round(Number(byId('interval').value) * 60) });
+    steam: byId('steam').checked, steam_doh: byId('steam-doh').checked,
+    github: byId('github').checked, playden: byId('playden').checked,
+    interval_s: Math.round(Number(byId('interval').value) * 60) });
 };
 document.querySelectorAll('[data-action]').forEach(button => {
   button.onclick = () => {

@@ -1,5 +1,4 @@
 #include "optimizer.h"
-#include "cdn_policy.h"
 
 #include <math.h>
 #include <string.h>
@@ -67,7 +66,7 @@ cJSON *node_json(const Node *node)
 {
     cJSON *json = cJSON_CreateObject();
     cJSON_AddStringToObject(json, "host", node->host);
-    cJSON_AddStringToObject(json, "provider", github_cdn_domain(node->host) ? "GitHub" : "Steam");
+    cJSON_AddStringToObject(json, "provider", cdn_provider_name(node->host));
     cJSON_AddStringToObject(json, "ip", node->ip);
     cJSON_AddStringToObject(json, "region", node->region ? node->region : "Unknown");
     cJSON_AddNumberToObject(json, "tcp_ms", node->tcp);

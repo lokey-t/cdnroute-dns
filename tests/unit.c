@@ -26,6 +26,26 @@ static void test_directory(void)
     assert(!strcmp(region_for(hosts[1]), "Unknown"));
     assert(!cdn_host("steampipe.akamaized.net.evil.test"));
     assert(!cdn_host("cache../../../playstation.com"));
+    assert(cdn_host("new-edge.steamcontent.com"));
+    assert(!cdn_host("new-edge.steamcontent.com.evil.test"));
+    cJSON_Delete(root);
+
+    root = cJSON_CreateObject();
+    cJSON *response = cJSON_AddObjectToObject(root, "response");
+    cJSON *servers = cJSON_AddArrayToObject(response, "servers");
+    for (int i = 0; i < 10; ++i) {
+        char name[HOST_SIZE];
+        snprintf(name, sizeof(name), "cache%d-hkg1.steamcontent.com", i + 1);
+        cJSON *entry = cJSON_CreateObject();
+        cJSON_AddItemToArray(servers, entry);
+        cJSON_AddStringToObject(entry, "type", "SteamCache");
+        cJSON_AddStringToObject(entry, "host", name);
+        cJSON_AddStringToObject(entry, "vhost", "");
+        cJSON_AddStringToObject(entry, "https_support", "mandatory");
+    }
+    char all[MAX_HOSTS][HOST_SIZE];
+    assert(directory_hosts(root, all, MAX_HOSTS) == 10);
+    assert(!strcmp(all[9], "cache10-hkg1.steamcontent.com"));
     cJSON_Delete(root);
 }
 
@@ -56,6 +76,48 @@ static void test_dns(void)
     };
     assert(dns_answers(v6, sizeof(v6), 0x1234, "cdn.test", 28, addresses, 8) == 1);
     assert(!strcmp(addresses[0], "2606:4700::1"));
+}
+
+static void test_steam_dns_priority(void)
+{
+    unsigned char upstream[] = {
+        0x12,0x34,0x81,0x80,0,1,0,3,0,0,0,0,
+        3,'c','d','n',4,'t','e','s','t',0, 0,1,0,1,
+        0xc0,0x0c,0,5,0,1,0,0,0,60,0,7,4,'e','d','g','e',0xc0,0x10,
+        0xc0,0x26,0,1,0,1,0,0,0,60,0,4,1,2,3,4,
+        0xc0,0x26,0,1,0,1,0,0,0,60,0,4,8,8,4,4,
+    };
+    unsigned char reply[sizeof(upstream)];
+    memcpy(reply, upstream, sizeof(reply));
+    const unsigned char foreign[] = { 9,9,9,9 };
+    assert(!optimizer_prioritize_answer(reply, sizeof(reply), 0x1234, "cdn.test", 1, foreign));
+    assert(!memcmp(reply, upstream, sizeof(reply)));
+
+    const unsigned char local[] = { 8,8,4,4 };
+    assert(optimizer_prioritize_answer(reply, sizeof(reply), 0x1234, "cdn.test", 1, local));
+    char addresses[2][IP_SIZE];
+    assert(dns_answers(reply, sizeof(reply), 0x1234, "cdn.test", 1, addresses, 2) == 2);
+    assert(!strcmp(addresses[0], "8.8.4.4") && !strcmp(addresses[1], "1.2.3.4"));
+    assert(!memcmp(reply, upstream, sizeof(reply) - 20));
+    assert(!memcmp(reply + sizeof(reply) - 16, upstream + sizeof(reply) - 16, 12));
+
+    memcpy(reply, upstream, sizeof(reply));
+    assert(!optimizer_prioritize_answer(reply, sizeof(reply) - 1, 0x1234, "cdn.test", 1, local));
+    reply[sizeof(reply) - 20] = 192;
+    reply[sizeof(reply) - 19] = 168;
+    assert(!optimizer_prioritize_answer(reply, sizeof(reply), 0x1234, "cdn.test", 1, local));
+    memcpy(reply, upstream, sizeof(reply));
+    reply[sizeof(reply) - 7] = 30;
+    assert(!optimizer_prioritize_answer(reply, sizeof(reply), 0x1234, "cdn.test", 1, local));
+    assert(steam_download_dns("api.steampowered.com"));
+    assert(steam_download_dns("cache1-hkg1.steamcontent.com"));
+    assert(!steam_download_dns("store.steampowered.com"));
+    assert(steam_protected_dns("st.dl.eccdnx.com"));
+    assert(steam_protected_dns("dl.steam.clngaa.com"));
+    assert(steam_protected_dns("xz.pphimalayanrt.com"));
+    assert(steam_protected_dns("cmp2-tyo3.steamserver.net"));
+    assert(!steam_protected_dns("ps5.np.playstation.net"));
+    assert(!steam_protected_dns("api.steampowered.com.example.test"));
 }
 
 static Node node(const char *ip, double rate, double ttfb)
@@ -110,11 +172,13 @@ static void test_state(void)
     strcpy(app.data, ".");
     int lock = state_open(&app);
     assert(lock >= 0 && state_open(&app) < 0);
-    assert(config_load(&app) == 0 && app.config.automatic);
+    assert(config_load(&app) == 0 && app.config.automatic && !app.config.notifications);
     Config changed = app.config;
     changed.interval_s = 600;
+    changed.notifications = true;
     assert(config_save(&app, &changed, true) == 0);
-    assert(config_load(&app) == 0 && app.config.interval_s == 600);
+    assert(config_load(&app) == 0 && app.config.interval_s == 600 && app.config.notifications);
+    app.config.notifications = false;
     cJSON *old = json_read("backup/config.previous.json", 32768);
     assert(cJSON_GetObjectItem(old, "interval_s")->valueint == 1800);
     cJSON_Delete(old);
@@ -132,6 +196,10 @@ static void test_state(void)
     unsigned ttl;
     assert(optimizer_rule_address(&app, host, 1, ip, &ttl) && ip[0] == 1 && ttl == 15);
     assert(!optimizer_rule_address(&app, "www.playstation.net", 1, ip, &ttl));
+    const char *unseen = "cache99-new.steamcontent.com";
+    assert(!optimizer_rule_address(&app, unseen, 1, ip, &ttl));
+    assert(!optimizer_rule_address(&app, unseen, 1, ip, &ttl));
+    assert(app.steam_requests.next == 1 && !strcmp(app.steam_requests.hosts[0], unseen));
     assert(!optimizer_rule_address(&app, host, 28, ip, &ttl));
     assert(!optimizer_rule_address(&app, host, 255, ip, &ttl));
     g->nodes[1] = node("8.8.8.8", 10, 15);
@@ -153,13 +221,23 @@ static void test_state(void)
     g->expires = unix_s() + 100;
     assert(optimizer_rule_address(&app, GITHUB_ARCHIVE, 1, ip, &ttl));
     assert(!optimizer_rule_address(&app, "api.github.com", 1, ip, &ttl));
-    assert(!optimizer_rule_address(&app, "github.com", 1, ip, &ttl));
+    strcpy(g->host, "api.github.com");
+    assert(optimizer_rule_address(&app, "api.github.com", 1, ip, &ttl));
+    assert(!optimizer_rule_address(&app, "api.github.com.evil.test", 1, ip, &ttl));
     app.config.github = false;
-    assert(!optimizer_rule_address(&app, GITHUB_ARCHIVE, 1, ip, &ttl));
+    assert(!optimizer_rule_address(&app, "api.github.com", 1, ip, &ttl));
+    strcpy(g->host, "gamesdb.gog.com");
+    assert(optimizer_rule_address(&app, "gamesdb.gog.com", 1, ip, &ttl));
+    app.config.playden = false;
+    assert(!optimizer_rule_address(&app, "gamesdb.gog.com", 1, ip, &ttl));
+    assert(!cdn_supported("auth.gog.com") && !cdn_supported("clientconfig.akamai.steamstatic.com"));
     assert(github_asset_path("https://release-assets.githubusercontent.com/github-production-release-asset/test?sig=x"));
     assert(!github_asset_path("https://release-assets.githubusercontent.com.evil.test/github-production-release-asset/test"));
     assert(!github_asset_path("http://release-assets.githubusercontent.com/github-production-release-asset/test"));
     assert(!github_asset_path("https://release-assets.githubusercontent.com:443/github-production-release-asset/test"));
+    const char legacy_disabled[] = "{\"steam\":false,\"github\":false}";
+    assert(atomic_write("config.json", legacy_disabled, sizeof(legacy_disabled) - 1) == 0);
+    assert(config_load(&app) == 0 && app.config.overlay && !app.config.playden);
     assert(atomic_write("config.json", "{broken", 7) == 0);
     assert(config_load(&app) == 0 && !app.config.overlay && app.config.interval_s == 1800);
     assert(access("backup/config.invalid.json", R_OK) == 0);
@@ -196,6 +274,15 @@ static void *parallel_probe(void *data)
     strcpy(n.host, GITHUB_RELEASE);
     strcpy(cfg.github_release_path, "/github-production-release-asset/test?sig=fixture");
     assert(probe_endpoint(&cfg, &n, port, SAMPLE_MIN, false, &cancel, &t));
+    strcpy(n.host, "store.steampowered.com");
+    assert(probe_endpoint(&cfg, &n, port, SAMPLE_MIN, false, &cancel, &t));
+    assert(t.rate > 0);
+    strcpy(n.host, "api.steampowered.com");
+    assert(!probe_endpoint(&cfg, &n, port, SAMPLE_MIN, false, &cancel, &t));
+    strcpy(n.host, "cdn.cloudflare.steamstatic.com");
+    assert(probe_endpoint(&cfg, &n, port, SAMPLE_MIN, false, &cancel, &t));
+    strcpy(n.host, "github.com");
+    assert(probe_endpoint(&cfg, &n, port, SAMPLE_MIN, false, &cancel, &t));
     return NULL;
 }
 
@@ -219,12 +306,21 @@ int main(int argc, char **argv)
         Trial t;
         assert(!probe_endpoint(&cfg, &n, stalled, SAMPLE_MIN, false, &cancel, &t));
         assert(t.error == CURLE_OPERATION_TIMEDOUT);
+        unsigned char reply[512];
+        size_t length = doh_exchange(&cfg, "localhost", "127.0.0.1", port, STEAM_DIRECTORY_HOST, 1,
+                                     0x1234, reply, sizeof(reply), &cancel);
+        char addresses[1][IP_SIZE];
+        assert(dns_answers(reply, length, 0x1234, STEAM_DIRECTORY_HOST, 1, addresses, 1) == 1);
+        assert(!strcmp(addresses[0], "1.2.3.4"));
+        assert(!doh_exchange(&cfg, "localhost", "127.0.0.1", port, STEAM_DIRECTORY_HOST, 28,
+                             0x1234, reply, sizeof(reply), &cancel));
         curl_global_cleanup();
         puts("Concurrent HTTPS, real bytes, timeout, and certificate mismatch passed.");
         return 0;
     }
     test_directory();
     test_dns();
+    test_steam_dns_priority();
     test_score();
     test_state();
     unsigned char wire[32] = {0};

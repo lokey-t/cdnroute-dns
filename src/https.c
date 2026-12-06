@@ -1,4 +1,5 @@
 #include "optimizer.h"
+#include "cdn_policy.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -75,10 +76,9 @@ static size_t append(char *ptr, size_t size, size_t count, void *arg)
 
 cJSON *fetch_directory(const Config *cfg, int cell, const atomic_bool *cancel)
 {
-    const char *host = "api.steampowered.com";
+    const char *host = STEAM_DIRECTORY_HOST;
     char url[256], addresses[8][IP_SIZE];
-    snprintf(url, sizeof(url), "https://%s/IContentServerDirectoryService/GetServersForSteamPipe/v1/"
-             "?cell_id=%d&max_servers=16&format=json", host, cell);
+    snprintf(url, sizeof(url), "https://%s" STEAM_DIRECTORY_PATH "?cell_id=%d&format=json", host, cell);
     int count = dns_lookup(cfg, host, AF_INET, addresses, 4, cancel);
     if (cfg->ipv6) count += dns_lookup(cfg, host, AF_INET6, addresses + count, 4, cancel);
     Body body = { .data = malloc(DIRECTORY_LIMIT + 1) };

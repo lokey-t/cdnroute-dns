@@ -1,10 +1,10 @@
 # CDNRoute DNS
 
-CDNRoute DNS 是运行在 PS5 本机的 DNS 代理。PS5 和应用访问域名前，会先向 DNS 查询连接地址。将 DNS 指向本软件后，可以统一选择解析服务器、为指定域名设定地址、按规则拦截域名，并对 Steam 和 GitHub 下载使用实测优选的 CDN 节点。
+CDNRoute DNS 是运行在 PS5 本机的 DNS 代理。PS5 和应用访问域名前，会先向 DNS 查询连接地址。将 DNS 指向本软件后，可以统一选择解析服务器、为指定域名设定地址、按规则拦截域名，并为 Steam 下载、GitHub 和 Playden 的部分应用服务使用实测优选的地址。
 
 软件预置部分 Sony 官方 PlayStation 服务和系统更新相关域名的屏蔽规则，帮助降低主机意外连接官方服务或获取系统更新的风险。
 
-[下载 v1.1](https://github.com/lokey-t/cdnroute-dns/releases/tag/cdnroute-v1.1) · [全部版本](https://github.com/lokey-t/cdnroute-dns/releases) · [测试报告](TEST_REPORT.md)
+[下载 v1.2](https://github.com/lokey-t/cdnroute-dns/releases/tag/cdnroute-v1.2) · [全部版本](https://github.com/lokey-t/cdnroute-dns/releases) · [测试报告](TEST_REPORT.md)
 
 ## 软件功能与用途
 
@@ -18,14 +18,17 @@ CDNRoute DNS 是运行在 PS5 本机的 DNS 代理。PS5 和应用访问域名�
 | 例外放行 | 用 `[exceptions]` 为宽泛的屏蔽规则放行特定域名。命中例外的查询直接交给上游解析。 |
 | 本机监听和日志 | 默认在 IPv4 `127.0.0.1` 和 IPv6 `::1` 的 DNS 53 端口监听，可改绑定地址。`dns.log` 记录查询、命中规则及转发结果，用于排查访问故障。 |
 
-这些 DNS 功能包含在同一个 `cdnroute-dns.elf` 中。在管理页关闭 Steam 和 GitHub 优选后，本机 DNS 仍会按配置提供服务。
+这些 DNS 功能包含在同一个 `cdnroute-dns.elf` 中。关闭优选后，本机 DNS 仍会按配置提供服务。
 
-### Steam 和 GitHub 下载节点优选
+### Steam、GitHub 与 Playden 节点优选
 
 - **Steam 游戏内容**。查询 SteamPipe 目录，使用公开游戏内容分块测试下载速度。通过本机 DNS 下载 Steam 内容的 Playden 等应用，可以在重新解析匹配域名后使用优选地址。
-- **GitHub 下载**。覆盖 Raw、源码归档和公开 Release 附件，分别测试 `raw.githubusercontent.com`、`codeload.github.com` 和 `release-assets.githubusercontent.com`。
+- **Steam 加密 DNS**。Steam API、下载节点及相关域名的地址查询优先通过 HTTPS 发送给公共 DNS，减少普通 DNS 查询在传输中被篡改的机会。Web 管理页可单独控制此功能。
+- **Steam 商店与图片**。分别验证商品资料、Steam Web API、封面和背景图、头像，以及 Steam 客户端安装清单。
+- **GitHub 与公开下载**。覆盖 Raw、源码归档、公开 Release 附件，同时验证 Playden 仓库页面和 Release API。
+- **Playden 应用服务**。验证社区配置和兼容性摘要、Playden 构建列表、GOG 游戏资料与图片、GOG 构建列表以及微软 Visual C++ 安装包。此组可在管理页单独开关。
 - **自动切换与回退**。下载速度、成功率、首字节时间和稳定性共同决定评分。程序定期复测，保留同域备用节点，必要时回到常规 DNS。
-- **Web 管理**。可查看节点排行、测速历史和日志，并手动测速、分别开关两个服务的优选，或恢复常规解析。页面和 TLS 信任根已内置。
+- **Web 管理**。可查看节点排行、测速历史和日志，并手动测速、分别开关三组服务的优选，或恢复常规解析。页面和 TLS 信任根已内置。
 
 实际下载速度取决于运营商、地区、候选节点和应用自身的 DNS 缓存。
 
@@ -33,8 +36,8 @@ CDNRoute DNS 是运行在 PS5 本机的 DNS 代理。PS5 和应用访问域名�
 
 | 项目 | 版本或验证范围 |
 | --- | --- |
-| CDNRoute DNS | v1.1，发布资产为 PS5 x86-64 ELF |
-| PS5 固件 | 用户报告 v1.1 在 PS5 Slim 13.6 上运行正常。其他机型或固件待验证 |
+| CDNRoute DNS | v1.2，发布资产为 PS5 x86-64 ELF |
+| PS5 固件 | 用户报告 v1.1 在 PS5 Slim 13.6 上运行正常。v1.2 的新增功能待实机复测 |
 | ELF 加载器 | 按 ps5-payload-dev elfldr 的 TCP 9021 协议部署，上游参考版本 v0.28。实机使用的加载器版本暂未记录 |
 | PS5 Payload SDK | v0.50，已成功交叉编译 |
 | Playden for PS5 | v0.12.0 为源码核对基线。实际下载提速待实机验证 |
@@ -105,12 +108,21 @@ CDNRoute DNS 是运行在 PS5 本机的 DNS 代理。PS5 和应用访问域名�
 
 ## 实现原理
 
-1. **候选发现**。后台线程从 Valve SteamPipe 目录、指定 CDN 域名和配置的上游 DNS 获取候选 A/AAAA 地址。GitHub Release 测速只接受来自公开 SDK 发布下载页且指向指定 HTTPS CDN 的重定向。
-2. **验证和测速**。小样本初筛后对入选地址重复下载三次。固定连接 IP 时保留原域名、HTTP Host、TLS SNI 和完整证书验证。程序检查 HTTP 状态、内容类型和预期内容片段。线程数、样本大小和流量预算均可配置。
+1. **候选发现**。后台线程从 Valve SteamPipe 目录、指定服务域名和配置的上游 DNS 获取候选 A/AAAA 地址。SteamPipe 采用与 Playden 相同的目录请求格式，交替选取各区域节点。开启 Steam 加密 DNS 时，匹配域名的测速候选优先来自加密解析。实际查询过且尚无可用优选的 SteamPipe 域名可进入下一轮测试。GitHub Release 附件通过公开 SDK 发布页发现。
+2. **验证和测速**。小样本初筛后对入选地址请求三次。固定 IP 时保留 HTTP Host、TLS SNI 和证书校验。商品资料等小型 JSON 请求需返回预期字段。图片和安装包使用限量下载，并校验状态、类型和文件头。在流量预算内优先给不同域名安排一轮完整测速。
 3. **评分和切换**。同一域名、同一地址族内按下载速率 60%、成功率 20%、首字节延迟 10%、稳定性 10% 评分，保留至多五个候选。主动切换受优势阈值和冷却时间限制，检测到故障时尝试备用或恢复上游解析。
-4. **DNS 回答**。nanoDNS 原有覆盖和例外优先。白名单域名有仍有效的优选地址时，从内存回答。无优选、锁繁忙或覆盖关闭时按原有流程向上游转发。DNS 请求无需等待后台测速。自动测速会根据可用的接口流量统计避开繁忙时段。
+4. **DNS 回答**。nanoDNS 原有覆盖和例外优先。Steam 加密 DNS 开启时，独立线程先查询 DNSPod，失败后查询阿里公共 DNS，两者都不可用时回退 `dns.ini` 中配置的上游。优选 IP 在响应列表中时才调整顺序，并保留其余地址、CNAME 和 TTL。其他参与优选的服务可从内存直接回答。DNS 请求无需等待后台测速。自动测速会根据可用的接口流量统计避开繁忙时段。
 
-优选影响经本服务解析的匹配 CDN 域名。已有连接和应用缓存要等到重新解析才会切换。GitHub 网页、API、登录域名及其他普通域名继续按常规规则解析。
+优选影响经本服务解析且完成验证的域名。已有连接和应用缓存要等到重新解析才会切换。Steam 登录和 SteamPipe 目录共用 `api.steampowered.com`，该域名使用公开 API 样本测速，程序无需读取登录请求。Steam CM、Steam Cloud 的动态地址、Workshop 旧版 UGC、缺少稳定公开样本的 Steam AppInfo 和 GOG 验证或私有内容地址，继续使用常规 DNS。详细覆盖见 [测试报告](TEST_REPORT.md)。
+
+### Playden 下载失败
+
+1. **在管理页开启 Steam 加密 DNS 并保存，彻底退出再重新打开 Playden，重试同一个游戏。** Playden 可能会缓存此前的解析地址。
+2. **确认 `dns.log` 中 Steam 请求的 `response via=`。** `doh:doh.pub` 或 `doh:dns.alidns.com` 表示使用了加密解析。上游 IP 地址表示查询走了常规 DNS。可单独关闭 Steam 优选，保留加密 DNS，以排查地址排序的影响。
+
+如果一直没有下载进度，可用 Playden 的 **Settings → Web access → Logs** 导出报告，查看 `install.log` 最后停在哪一步。CDNRoute DNS 的 `/data/cdnroute-dns/dns.log` 可对照同一时间是否有上游超时。首选 DNS 一直未返回时，备用 DNS 会在查询总时限前开始工作。首选 DNS 的较慢响应仍可在总时限内使用。
+
+项目没有中国大陆 IP 屏蔽规则。Valve 目录按请求返回候选，区域编号无法保证返回指定城市的节点。目录中声明仅支持 HTTP 的节点不参与 HTTPS 测速。加密 DNS 可以保护域名查询，Playden 发往该节点的清单请求仍使用目录指定的协议。如果日志继续出现 `https=0` 和 `manifest unavailable http=403`，还需要排查目录选出的下载节点和 HTTP 路径。
 
 ## 配置和恢复
 
@@ -123,7 +135,9 @@ CDNRoute DNS 是运行在 PS5 本机的 DNS 代理。PS5 和应用访问域名�
 
 默认使用 8 个工作线程、最多 64 个域名/IP 对、每轮 64 MiB 应用层样本预算和 30 分钟复测间隔。IPv6 候选默认关闭。配置文件缺失时自动生成。自定义 DNS 日志可指定新版目录中的 `.log` 文件名。
 
-- **恢复原 DNS**会关闭优选覆盖，让查询按 `dns.ini` 和常规上游处理。
+节点发现、测速结果和故障切换的 PS5 弹窗默认关闭，通过 `config.json` 中的 `notifications` 控制。升级时保留该项已有设置。日志可继续在管理页查看。
+
+- **恢复原 DNS**会关闭优选覆盖和 Steam 加密 DNS，让查询按 `dns.ini` 和常规上游处理。
 - **暂停测速**会取消测速和定时健康检查。**开始测速**可恢复并立即请求一轮测试。
 - **停止优化器**会关闭测速及 Web 管理，基础 DNS 继续运行。重新加载 ELF 可恢复管理页。
 

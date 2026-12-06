@@ -13,6 +13,10 @@ static App app = { .mutex = PTHREAD_MUTEX_INITIALIZER, .log_mutex = PTHREAD_MUTE
 static pthread_t service;
 static bool attached, quiet_mode;
 static atomic_bool serving;
+static char primary_dns[IP_SIZE];
+static pthread_mutex_t doh_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t doh_idle = PTHREAD_COND_INITIALIZER;
+static unsigned doh_active;
 #else
 static volatile sig_atomic_t quit;
 
@@ -103,6 +107,7 @@ static int run_service(const char *data)
         close(lock);
         return 1;
     }
+    atomic_store(&app.steam_doh_enabled, app.config.steam_doh);
 #ifndef NANODNS_OPTIMIZER
     if (platform_start()) {
         close(lock);
@@ -110,6 +115,7 @@ static int run_service(const char *data)
     }
 #else
     if (quiet_mode) app.config.notifications = false;
+    strcpy(app.config.steam_primary_dns, primary_dns);
 #endif
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
         log_event(&app, "Unable to initialize networking.");
@@ -139,7 +145,10 @@ static int run_service(const char *data)
         nanosleep(&delay, NULL);
     }
 #ifdef NANODNS_OPTIMIZER
+    pthread_mutex_lock(&doh_mutex);
     atomic_store(&serving, false);
+    while (doh_active) pthread_cond_wait(&doh_idle, &doh_mutex);
+    pthread_mutex_unlock(&doh_mutex);
 #endif
     atomic_store(&app.stopping, true);
     atomic_store(&app.cancel, true);
@@ -160,9 +169,10 @@ static void *run_embedded(void *unused)
     return NULL;
 }
 
-bool optimizer_attach(bool quiet)
+bool optimizer_attach(bool quiet, const char *upstream)
 {
     quiet_mode = quiet;
+    if (strlen(upstream) < sizeof(primary_dns)) strcpy(primary_dns, upstream);
     signal(SIGPIPE, SIG_IGN);
     attached = pthread_create(&service, NULL, run_embedded, NULL) == 0;
     return attached;
@@ -179,6 +189,34 @@ void optimizer_detach(void)
 bool optimizer_address(const char *host, unsigned type, unsigned char *raw, unsigned *ttl)
 {
     return atomic_load(&serving) && optimizer_rule_address(&app, host, type, raw, ttl);
+}
+
+bool optimizer_steam_doh_enabled(void)
+{
+    return atomic_load(&serving) && !atomic_load(&app.stopping) && atomic_load(&app.steam_doh_enabled);
+}
+
+size_t optimizer_steam_doh_query(const char *host, unsigned type, unsigned id, uint8_t *reply,
+                                 size_t capacity, const char **via)
+{
+    pthread_mutex_lock(&doh_mutex);
+    if (!optimizer_steam_doh_enabled()) {
+        pthread_mutex_unlock(&doh_mutex);
+        return 0;
+    }
+    ++doh_active;
+    pthread_mutex_unlock(&doh_mutex);
+
+    pthread_mutex_lock(&app.mutex);
+    Config cfg = app.config;
+    pthread_mutex_unlock(&app.mutex);
+    size_t length = steam_doh_query(&cfg, host, type, id, reply, capacity, &app.stopping, via);
+    if (!optimizer_steam_doh_enabled()) length = 0;
+
+    pthread_mutex_lock(&doh_mutex);
+    if (!--doh_active) pthread_cond_signal(&doh_idle);
+    pthread_mutex_unlock(&doh_mutex);
+    return length;
 }
 #else
 int main(int argc, char **argv)

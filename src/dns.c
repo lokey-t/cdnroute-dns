@@ -1,5 +1,6 @@
 #include "optimizer.h"
 #include "cdn_policy.h"
+#include "embedded_optimizer.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -51,11 +52,6 @@ const char *region_for(const char *host)
     return "Unknown";
 }
 
-bool cdn_enabled(const Config *cfg, const char *host)
-{
-    return cdn_host(host) ? cfg->steam : cfg->github && github_cdn_domain(host);
-}
-
 bool public_address(int family, const void *raw)
 {
     const unsigned char *a = raw;
@@ -104,10 +100,11 @@ static int name_at(const unsigned char *p, size_t size, size_t *offset, char *ou
     return -1;
 }
 
-int dns_answers(const unsigned char *packet, size_t length, unsigned id,
-                const char *host, unsigned type, char (*ips)[IP_SIZE], int capacity)
+static int address_records(const unsigned char *packet, size_t length, unsigned id,
+                           const char *host, unsigned type, size_t offsets[MAX_NODES])
 {
-    if (length < 12 || u16(packet) != id || (u16(packet + 2) & 0xfa00) != 0x8000 ||
+    if ((type != 1 && type != 28) || length < 12 || u16(packet) != id ||
+        (u16(packet + 2) & 0xfa00) != 0x8000 ||
         (u16(packet + 2) & 15) != 0 || u16(packet + 4) != 1) return -1;
     char name[HOST_SIZE], current[HOST_SIZE];
     size_t start = 12;
@@ -131,26 +128,77 @@ int dns_answers(const unsigned char *packet, size_t length, unsigned id,
                     size_t end = offset;
                     if (target[0] || name_at(packet, length, &end, target) || end != offset + size)
                         return -1;
-                } else if (kind == type && size == (type == 1 ? 4u : 16u) && count < capacity) {
-                    int family = type == 1 ? AF_INET : AF_INET6;
-                    char ip[IP_SIZE];
-                    if (public_address(family, packet + offset) &&
-                        inet_ntop(family, packet + offset, ip, sizeof(ip))) {
-                        bool duplicate = false;
-                        for (int i = 0; i < count; ++i) if (!strcmp(ips[i], ip)) duplicate = true;
-                        if (!duplicate) strcpy(ips[count++], ip);
-                    }
+                } else if (kind == type) {
+                    if (size != (type == 1 ? 4u : 16u) || count == MAX_NODES) return -1;
+                    offsets[count++] = offset;
                 }
             }
             offset += size;
         }
-        if (count || !target[0]) return count;
+        if (count || !target[0]) return count && target[0] ? -1 : count;
         strcpy(current, target);
     }
     return -1;
 }
 
-static size_t query_packet(unsigned char *data, const char *host, unsigned id, unsigned type)
+int dns_answers(const unsigned char *packet, size_t length, unsigned id,
+                const char *host, unsigned type, char (*ips)[IP_SIZE], int capacity)
+{
+    size_t offsets[MAX_NODES];
+    int records = address_records(packet, length, id, host, type, offsets);
+    if (records < 0) return -1;
+    int family = type == 1 ? AF_INET : AF_INET6;
+    int count = 0;
+    for (int i = 0; i < records && count < capacity; ++i) {
+        const unsigned char *address = packet + offsets[i];
+        char ip[IP_SIZE];
+        if (!public_address(family, address) || !inet_ntop(family, address, ip, sizeof(ip))) continue;
+        bool duplicate = false;
+        for (int j = 0; j < count; ++j) if (!strcmp(ips[j], ip)) duplicate = true;
+        if (!duplicate) strcpy(ips[count++], ip);
+    }
+    return count;
+}
+
+bool optimizer_prioritize_answer(uint8_t *packet, size_t length, unsigned id, const char *host,
+                                 unsigned type, const unsigned char *preferred)
+{
+    size_t offsets[MAX_NODES];
+    int records = address_records(packet, length, id, host, type, offsets);
+    if (records < 2) return false;
+    int family = type == 1 ? AF_INET : AF_INET6;
+    size_t size = type == 1 ? 4 : 16;
+    uint8_t *first = packet + offsets[0];
+    uint8_t *match = NULL;
+    for (int i = 0; i < records; ++i) {
+        uint8_t *address = packet + offsets[i];
+        /* Swap only addresses in the same RRset with equal TTLs. */
+        if (!public_address(family, address) || memcmp(first - 6, address - 6, 4)) return false;
+        if (!match && !memcmp(address, preferred, size)) match = address;
+    }
+    if (!match || match == first) return false;
+    unsigned char original[16];
+    memcpy(original, first, size);
+    memcpy(first, match, size);
+    memcpy(match, original, size);
+    return true;
+}
+
+bool dns_doh_matches(const unsigned char *packet, size_t length, const char *host, unsigned type)
+{
+    if (length < 12 || u16(packet) != 0 || (u16(packet + 2) & 0xfa00) != 0x8000 ||
+        u16(packet + 4) != 1) return false;
+    unsigned rcode = u16(packet + 2) & 15;
+    if (rcode != 0 && rcode != 3) return false;
+    char name[HOST_SIZE];
+    size_t offset = 12;
+    if (name_at(packet, length, &offset, name) || strcmp(name, host) || offset + 4 > length ||
+        u16(packet + offset) != type || u16(packet + offset + 2) != 1) return false;
+    size_t offsets[MAX_NODES];
+    return rcode == 3 || address_records(packet, length, 0, host, type, offsets) >= 0;
+}
+
+size_t dns_query_packet(unsigned char *data, const char *host, unsigned id, unsigned type)
 {
     memset(data, 0, 12);
     data[0] = (unsigned char)(id >> 8);
@@ -209,28 +257,28 @@ static int send_query(const char *resolver, const unsigned char *query, size_t s
     return fd;
 }
 
-int dns_lookup(const Config *cfg, const char *host, int family,
-               char (*ips)[IP_SIZE], int capacity, const atomic_bool *cancel)
+static int lookup_resolvers(const Config *cfg, const char *primary, const char *host, int family,
+                            char (*ips)[IP_SIZE], int capacity, const atomic_bool *cancel)
 {
-    if (!valid_host(host) || capacity <= 0 || atomic_load(cancel)) return 0;
     unsigned char query[272], packet[4096];
     uint16_t id;
     if (random_bytes(&id, sizeof(id))) return 0;
     unsigned type = family == AF_INET ? 1 : 28;
-    size_t size = query_packet(query, host, id, type);
+    size_t size = dns_query_packet(query, host, id, type);
     struct pollfd fds[MAX_RESOLVERS];
+    int resolver_count = primary ? 1 : cfg->dns_count;
     int open_fds = 0, count = 0;
-    for (int i = 0; i < cfg->dns_count; ++i) {
-        int fd = send_query(cfg->dns[i], query, size);
+    for (int i = 0; i < resolver_count; ++i) {
+        int fd = send_query(primary ? primary : cfg->dns[i], query, size);
         fds[i] = (struct pollfd){ .fd = fd, .events = POLLIN };
         if (fd >= 0) ++open_fds;
     }
     int64_t until = monotonic_ms() + 1200;
     while (open_fds && count < capacity && !atomic_load(cancel) && monotonic_ms() < until) {
-        int rc = poll(fds, (nfds_t)cfg->dns_count, 100);
+        int rc = poll(fds, (nfds_t)resolver_count, 100);
         if (rc < 0 && errno != EINTR) break;
         if (rc <= 0) continue;
-        for (int i = 0; i < cfg->dns_count; ++i) {
+        for (int i = 0; i < resolver_count; ++i) {
             if (!fds[i].revents || fds[i].fd < 0) continue;
             ssize_t n = recv(fds[i].fd, packet, sizeof(packet), 0);
             char found[MAX_NODES][IP_SIZE];
@@ -246,6 +294,28 @@ int dns_lookup(const Config *cfg, const char *host, int family,
             }
         }
     }
-    for (int i = 0; i < cfg->dns_count; ++i) if (fds[i].fd >= 0) close(fds[i].fd);
+    for (int i = 0; i < resolver_count; ++i) if (fds[i].fd >= 0) close(fds[i].fd);
     return count;
+}
+
+int dns_lookup(const Config *cfg, const char *host, int family,
+               char (*ips)[IP_SIZE], int capacity, const atomic_bool *cancel)
+{
+    if (!valid_host(host) || capacity <= 0 || atomic_load(cancel)) return 0;
+    if (cfg->steam_doh && steam_protected_dns(host)) {
+        uint8_t reply[4096];
+        const char *via;
+        unsigned type = family == AF_INET ? 1 : 28;
+        size_t length = steam_doh_query(cfg, host, type, 0, reply, sizeof(reply), cancel, &via);
+        if (length) {
+            int count = dns_answers(reply, length, 0, host, type, ips, capacity);
+            return count > 0 ? count : 0;
+        }
+        if (atomic_load(cancel)) return 0;
+    }
+    if (cfg->steam_primary_dns[0] && steam_download_dns(host)) {
+        int count = lookup_resolvers(cfg, cfg->steam_primary_dns, host, family, ips, capacity, cancel);
+        if (count || atomic_load(cancel)) return count;
+    }
+    return lookup_resolvers(cfg, NULL, host, family, ips, capacity, cancel);
 }

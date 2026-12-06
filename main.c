@@ -28,6 +28,8 @@
 #include <ps5/kernel.h>
 #include <ps5/klog.h>
 #ifdef NANODNS_OPTIMIZER
+#include <pthread.h>
+#include "include/cdn_policy.h"
 #include "include/cdnroute_identity.h"
 #include "include/embedded_optimizer.h"
 #define PAYLOAD_EXEC_NAME CDNROUTE_ID
@@ -1651,115 +1653,109 @@ server_socket_needs_reopen(int err) {
 }
 
 static int
+send_upstream_query(const upstream_t *upstream, int *fd,
+                    const uint8_t *request, size_t request_len) {
+  if(*fd >= 0 && drain_upstream_socket(*fd) != 0) {
+    log_printf(APP_LOG_TAG " upstream %s drain failed, reconnecting\n",
+               upstream->text);
+    close_upstream_socket(fd);
+  }
+  if(*fd < 0) {
+    *fd = open_upstream_socket(upstream);
+    if(*fd < 0) {
+      return -1;
+    }
+  }
+  if(send(*fd, request, request_len, 0) < 0) {
+    log_printf(APP_LOG_TAG " upstream %s send failed: %s\n",
+               upstream->text, strerror(errno));
+    close_upstream_socket(fd);
+  }
+  return *fd;
+}
+
+static int
 forward_query_to_upstream(const app_config_t *cfg, const uint8_t *request,
                           size_t request_len, uint16_t request_id,
                           int *upstream_fds,
                           uint8_t *response, size_t response_cap,
                           size_t *response_len, char *via, size_t via_len) {
-  int64_t deadline_ms;
-
-  deadline_ms = now_ms() + cfg->timeout_ms;
+  struct pollfd waiting[MAX_UPSTREAMS];
+  const int64_t deadline_ms = now_ms() + cfg->timeout_ms;
+  size_t pending = 0;
+  int result = -1;
 
   for(size_t i = 0; i < cfg->upstream_count; ++i) {
-    struct pollfd pfd;
-    int fd;
-    int poll_rc;
-
-    fd = upstream_fds[i];
-    if(fd < 0) {
-      fd = open_upstream_socket(&cfg->upstreams[i]);
-      if(fd < 0) {
-        continue;
-      }
-
-      upstream_fds[i] = fd;
+    waiting[i] = (struct pollfd){ .fd = -1, .events = POLLIN };
+  }
+  for(size_t i = 0; i < cfg->upstream_count; ++i) {
+    const int64_t start_ms = now_ms();
+    const int64_t remaining_ms = deadline_ms - start_ms;
+    const int64_t remaining_upstreams = (int64_t)(cfg->upstream_count - i);
+    if(remaining_ms <= 0) {
+      break;
+    }
+    /* Try later upstreams before the deadline, leaving earlier queries pending. */
+    const int64_t next_upstream_ms =
+        start_ms + (remaining_ms + remaining_upstreams - 1) / remaining_upstreams;
+    waiting[i].fd = send_upstream_query(&cfg->upstreams[i], &upstream_fds[i],
+                                        request, request_len);
+    if(waiting[i].fd >= 0) {
+      ++pending;
     }
 
-    if(drain_upstream_socket(fd) != 0) {
-      log_printf(APP_LOG_TAG " upstream %s drain failed, reconnecting\n",
-                 cfg->upstreams[i].text);
-      close_upstream_socket(&upstream_fds[i]);
-      fd = open_upstream_socket(&cfg->upstreams[i]);
-      if(fd < 0) {
-        continue;
-      }
-
-      upstream_fds[i] = fd;
-    }
-
-    if(send(fd, request, request_len, 0) < 0) {
-      log_printf(APP_LOG_TAG " upstream %s send failed: %s\n",
-                 cfg->upstreams[i].text, strerror(errno));
-      close_upstream_socket(&upstream_fds[i]);
-      continue;
-    }
-
-    pfd.fd = fd;
-    pfd.events = POLLIN;
-    pfd.revents = 0;
-
-    while(true) {
-      int64_t timeout_ms = deadline_ms - now_ms();
-
+    while(pending) {
+      const int64_t timeout_ms = next_upstream_ms - now_ms();
       if(timeout_ms <= 0) {
-        log_printf(APP_LOG_TAG " upstream %s timed out\n", cfg->upstreams[i].text);
-        close_upstream_socket(&upstream_fds[i]);
         break;
       }
-
-      poll_rc = poll(&pfd, 1, (int)timeout_ms);
-      if(poll_rc == 0) {
-        log_printf(APP_LOG_TAG " upstream %s timed out\n",
-                   cfg->upstreams[i].text);
-        close_upstream_socket(&upstream_fds[i]);
+      int ready = poll(waiting, (nfds_t)(i + 1), (int)timeout_ms);
+      if(ready == 0) {
         break;
       }
-
-      if(poll_rc < 0) {
+      if(ready < 0) {
         if(errno == EINTR) {
           continue;
         }
-
-        log_printf(APP_LOG_TAG " upstream %s poll failed: %s\n",
-                   cfg->upstreams[i].text, strerror(errno));
-        close_upstream_socket(&upstream_fds[i]);
-        break;
+        log_printf(APP_LOG_TAG " upstream poll failed: %s\n", strerror(errno));
+        goto done;
       }
-
-      if((pfd.revents & POLLIN) != 0) {
-        ssize_t nread = recv(fd, response, response_cap, 0);
-        if(nread < 0) {
-          log_printf(APP_LOG_TAG " upstream %s recv failed: %s\n",
-                     cfg->upstreams[i].text, strerror(errno));
-          close_upstream_socket(&upstream_fds[i]);
-          break;
-        } else if((size_t)nread < 12) {
-          log_printf(APP_LOG_TAG " upstream %s returned short packet (%zd bytes)\n",
-                     cfg->upstreams[i].text, nread);
-          close_upstream_socket(&upstream_fds[i]);
-          break;
-        } else if(read_u16(response) != request_id) {
-          log_printf(APP_LOG_TAG " upstream %s returned mismatched id 0x%04x\n",
-                     cfg->upstreams[i].text, read_u16(response));
-          close_upstream_socket(&upstream_fds[i]);
-          break;
-        } else {
-          *response_len = (size_t)nread;
-          snprintf(via, via_len, "%s", cfg->upstreams[i].text);
-          return 0;
+      for(size_t j = 0; j <= i; ++j) {
+        if(waiting[j].fd < 0 || waiting[j].revents == 0) {
+          continue;
         }
-      } else if((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
-        log_printf(APP_LOG_TAG " upstream %s poll events=0x%x\n",
-                   cfg->upstreams[i].text, pfd.revents);
-        close_upstream_socket(&upstream_fds[i]);
-        break;
+        if((waiting[j].revents & POLLIN) != 0) {
+          ssize_t nread = recv(waiting[j].fd, response, response_cap, 0);
+          if(nread >= 12 && (response[2] & 0x80) && read_u16(response) == request_id) {
+            *response_len = (size_t)nread;
+            snprintf(via, via_len, "%s", cfg->upstreams[j].text);
+            waiting[j].fd = -1;
+            result = 0;
+            goto done;
+          }
+          log_printf(APP_LOG_TAG " upstream %s did not return a matching DNS response\n",
+                     cfg->upstreams[j].text);
+        } else {
+          log_printf(APP_LOG_TAG " upstream %s poll events=0x%x\n",
+                     cfg->upstreams[j].text, waiting[j].revents);
+        }
+        close_upstream_socket(&upstream_fds[j]);
+        waiting[j].fd = -1;
+        --pending;
       }
-
-      pfd.revents = 0;
     }
   }
 
-  return -1;
+done:
+  for(size_t i = 0; i < cfg->upstream_count; ++i) {
+    if(waiting[i].fd >= 0) {
+      if(result != 0) {
+        log_printf(APP_LOG_TAG " upstream %s timed out\n", cfg->upstreams[i].text);
+      }
+      close_upstream_socket(&upstream_fds[i]);
+    }
+  }
+  return result;
 }
 
 static void
@@ -1777,12 +1773,160 @@ send_dns_response_to_client(int server_fd, const uint8_t *response,
 }
 
 static void
+reply_forwarded_dns(const app_config_t *cfg, int server_fd, int *upstream_fds,
+                    const uint8_t *request, size_t request_len, const dns_question_t *question,
+                    const struct sockaddr *client_addr, socklen_t client_len,
+                    bool prioritize_steam, bool encrypted) {
+  uint8_t response[MAX_DNS_PACKET];
+  size_t response_len = 0;
+  char via[32];
+#ifdef NANODNS_OPTIMIZER
+  if(encrypted) {
+    const char *resolver;
+    response_len = optimizer_steam_doh_query(question->qname, question->qtype, question->id,
+                                              response, sizeof(response), &resolver);
+    if(response_len) {
+      snprintf(via, sizeof(via), "doh:%s", resolver);
+    } else {
+      log_printf(APP_LOG_TAG " encrypted DNS unavailable for %s, using configured upstreams\n",
+                 question->qname);
+    }
+  }
+#else
+  (void)prioritize_steam;
+  (void)encrypted;
+#endif
+  if(response_len || forward_query_to_upstream(cfg, request, request_len, question->id,
+                                               upstream_fds, response, sizeof(response),
+                                               &response_len, via, sizeof(via)) == 0) {
+#ifdef NANODNS_OPTIMIZER
+    unsigned char ip[16];
+    unsigned ttl;
+    if(prioritize_steam && optimizer_address(question->qname, question->qtype, ip, &ttl) &&
+       optimizer_prioritize_answer(response, response_len, question->id,
+                                    question->qname, question->qtype, ip)) {
+      log_printf(APP_LOG_TAG " prioritized verified Steam address within answer from %s for %s\n",
+                 via, question->qname);
+    }
+#endif
+    send_dns_response_to_client(server_fd, response, response_len, client_addr, client_len,
+                                via, "sendto(client, upstream)");
+    return;
+  }
+
+  log_printf(APP_LOG_TAG " all upstreams failed for %s\n", question->qname);
+  if(build_error_response(request, request_len, question, 2, response,
+                          sizeof(response), &response_len) == 0) {
+    send_dns_response_to_client(server_fd, response, response_len, client_addr, client_len,
+                                "local-servfail", "sendto(client, servfail)");
+  }
+}
+
+#ifdef NANODNS_OPTIMIZER
+#define DOH_WORKERS 4
+typedef struct {
+  int fd;
+  struct sockaddr_storage client;
+  socklen_t client_len;
+  dns_question_t question;
+  uint8_t request[MAX_DNS_PACKET];
+  size_t request_len;
+} doh_job_t;
+
+static struct {
+  pthread_mutex_t mutex;
+  pthread_cond_t available;
+  pthread_t threads[DOH_WORKERS];
+  doh_job_t jobs[DOH_WORKERS];
+  unsigned workers, head, count, outstanding;
+  bool stopping;
+} doh_pool = { .mutex = PTHREAD_MUTEX_INITIALIZER, .available = PTHREAD_COND_INITIALIZER };
+
+static void *
+run_doh_worker(void *context) {
+  const app_config_t *cfg = context;
+  int upstream_fds[MAX_UPSTREAMS];
+  for(size_t i = 0; i < MAX_UPSTREAMS; ++i) {
+    upstream_fds[i] = -1;
+  }
+  while(true) {
+    pthread_mutex_lock(&doh_pool.mutex);
+    while(!doh_pool.count && !doh_pool.stopping) {
+      pthread_cond_wait(&doh_pool.available, &doh_pool.mutex);
+    }
+    if(doh_pool.stopping) {
+      pthread_mutex_unlock(&doh_pool.mutex);
+      break;
+    }
+    doh_job_t job = doh_pool.jobs[doh_pool.head];
+    doh_pool.head = (doh_pool.head + 1) % DOH_WORKERS;
+    --doh_pool.count;
+    pthread_mutex_unlock(&doh_pool.mutex);
+
+    reply_forwarded_dns(cfg, job.fd, upstream_fds, job.request, job.request_len,
+                        &job.question, (const struct sockaddr *)&job.client, job.client_len,
+                        true, true);
+    close(job.fd);
+    pthread_mutex_lock(&doh_pool.mutex);
+    --doh_pool.outstanding;
+    pthread_mutex_unlock(&doh_pool.mutex);
+  }
+  close_upstream_sockets(upstream_fds, MAX_UPSTREAMS);
+  return NULL;
+}
+
+static bool
+submit_doh_query(int fd, const uint8_t *request, size_t request_len, const dns_question_t *question,
+                 const struct sockaddr *client, socklen_t client_len) {
+  pthread_mutex_lock(&doh_pool.mutex);
+  if(doh_pool.outstanding >= doh_pool.workers) {
+    pthread_mutex_unlock(&doh_pool.mutex);
+    return false;
+  }
+  int copied_fd = dup(fd);
+  if(copied_fd < 0) {
+    pthread_mutex_unlock(&doh_pool.mutex);
+    return false;
+  }
+  unsigned index = (doh_pool.head + doh_pool.count) % DOH_WORKERS;
+  doh_job_t *job = &doh_pool.jobs[index];
+  job->fd = copied_fd;
+  memcpy(&job->client, client, client_len);
+  job->client_len = client_len;
+  job->question = *question;
+  memcpy(job->request, request, request_len);
+  job->request_len = request_len;
+  ++doh_pool.count;
+  ++doh_pool.outstanding;
+  pthread_cond_signal(&doh_pool.available);
+  pthread_mutex_unlock(&doh_pool.mutex);
+  return true;
+}
+
+static void
+join_doh_workers(void) {
+  pthread_mutex_lock(&doh_pool.mutex);
+  doh_pool.stopping = true;
+  for(unsigned i = 0; i < doh_pool.count; ++i) {
+    close(doh_pool.jobs[(doh_pool.head + i) % DOH_WORKERS].fd);
+  }
+  doh_pool.count = 0;
+  pthread_cond_broadcast(&doh_pool.available);
+  pthread_mutex_unlock(&doh_pool.mutex);
+  for(unsigned i = 0; i < doh_pool.workers; ++i) {
+    pthread_join(doh_pool.threads[i], NULL);
+  }
+}
+#endif
+
+static void
 handle_dns_request(const app_config_t *cfg, int server_fd, int *upstream_fds,
                    uint8_t *request, size_t request_len,
                    const struct sockaddr *client_addr, socklen_t client_len) {
   uint8_t response[MAX_DNS_PACKET];
   dns_question_t question;
   size_t response_len = 0;
+  bool prioritize_steam = false;
 
   if(dns_parse_question(request, request_len, &question) != 0) {
     log_printf(APP_LOG_TAG " received malformed DNS packet (%zu bytes)\n",
@@ -1805,7 +1949,15 @@ handle_dns_request(const app_config_t *cfg, int server_fd, int *upstream_fds,
          optimizer_wire_question(request, question.question_end)) {
         unsigned char ip[16];
         unsigned ttl;
-        if(optimizer_address(question.qname, question.qtype, ip, &ttl) &&
+        prioritize_steam = steam_download_dns(question.qname);
+        if((question.qtype == 1 || question.qtype == 28) && steam_protected_dns(question.qname) &&
+           optimizer_steam_doh_enabled()) {
+          if(submit_doh_query(server_fd, request, request_len, &question, client_addr, client_len)) {
+            return;
+          }
+          log_printf(APP_LOG_TAG " encrypted DNS workers busy for %s, using configured upstreams\n",
+                     question.qname);
+        } else if(!prioritize_steam && optimizer_address(question.qname, question.qtype, ip, &ttl) &&
            build_address_response(request, &question, ip, question.qtype,
                                   question.qtype == 1 ? 4 : 16, ttl, response,
                                   sizeof(response), &response_len) == 0) {
@@ -1856,26 +2008,8 @@ handle_dns_request(const app_config_t *cfg, int server_fd, int *upstream_fds,
     }
   }
 
-  {
-    char via[INET_ADDRSTRLEN];
-
-    if(forward_query_to_upstream(cfg, request, request_len, question.id,
-                                 upstream_fds, response, sizeof(response),
-                                 &response_len, via, sizeof(via)) == 0) {
-      send_dns_response_to_client(server_fd, response, response_len,
-                                  client_addr, client_len, via,
-                                  "sendto(client, upstream)");
-      return;
-    }
-  }
-
-  log_printf(APP_LOG_TAG " all upstreams failed for %s\n", question.qname);
-  if(build_error_response(request, request_len, &question, 2, response,
-                          sizeof(response), &response_len) == 0) {
-    send_dns_response_to_client(server_fd, response, response_len, client_addr,
-                                client_len, "local-servfail",
-                                "sendto(client, servfail)");
-  }
+  reply_forwarded_dns(cfg, server_fd, upstream_fds, request, request_len, &question,
+                      client_addr, client_len, prioritize_steam, false);
 }
 
 static void
@@ -2120,8 +2254,13 @@ main(void) {
   }
 
 #ifdef NANODNS_OPTIMIZER
-  if(!optimizer_attach(cfg.quiet_enabled != 0)) {
+  if(!optimizer_attach(cfg.quiet_enabled != 0, cfg.upstreams[0].text)) {
     log_printf(APP_LOG_TAG " optimizer unavailable; DNS service remains active\n");
+  } else {
+    while(doh_pool.workers < DOH_WORKERS &&
+          pthread_create(&doh_pool.threads[doh_pool.workers], NULL, run_doh_worker, &cfg) == 0) {
+      ++doh_pool.workers;
+    }
   }
 #endif
 
@@ -2191,6 +2330,7 @@ main(void) {
   }
 
 #ifdef NANODNS_OPTIMIZER
+  join_doh_workers();
   optimizer_detach();
 #endif
   close_upstream_sockets(upstream_fds, MAX_UPSTREAMS);
